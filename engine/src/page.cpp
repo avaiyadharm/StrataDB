@@ -64,7 +64,8 @@ void write_slot(PageImage& image, SlotId slot, SlotState state, std::uint16_t en
 
 Page Page::create(PageId id, PageType type) {
     if ((id == 0) != (type == PageType::metadata) ||
-        (type != PageType::metadata && type != PageType::heap && type != PageType::free)) {
+        (type != PageType::metadata && type != PageType::heap && type != PageType::free &&
+         !is_index_page(type))) {
         throw std::invalid_argument("Invalid page type or ID");
     }
     PageImage image{};
@@ -102,6 +103,20 @@ PageImage Page::encode() const {
     auto image = image_;
     write(image, checksum_offset, checksum(image));
     return image;
+}
+
+std::span<const std::byte> Page::index_payload() const {
+    if (!is_index_page(type())) throw std::logic_error("Page does not hold an index payload");
+    return std::span(image_).subspan(page_header_size);
+}
+
+void Page::set_index_payload(std::span<const std::byte> payload) {
+    if (!is_index_page(type()) || payload.size() > page_size - page_header_size) {
+        throw std::invalid_argument("Invalid index payload");
+    }
+    PageImage next = create(id(), type()).image_;
+    std::ranges::copy(payload, next.begin() + page_header_size);
+    image_ = next;
 }
 
 void Page::require_slot(SlotId slot) const {
@@ -210,6 +225,10 @@ void Page::validate() const {
         if (count() != 0 || start != page_size || !all_zero(bytes.subspan(page_header_size))) {
             throw CorruptionError("Invalid free page");
         }
+        return;
+    }
+    if (is_index_page(type())) {
+        if (count() != 0 || start != page_size) throw CorruptionError("Invalid index page header");
         return;
     }
     if (type() != PageType::heap) {

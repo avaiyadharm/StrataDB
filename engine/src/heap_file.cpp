@@ -1,9 +1,12 @@
 #include "stratadb/storage/heap_file.hpp"
 
+#include "stratadb/buffer/buffer_pool.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace stratadb::storage {
 namespace {
@@ -21,14 +24,22 @@ Bytes copy_payload(const Page& page, SlotId slot) {
 
 }  // namespace
 
-HeapFile::HeapFile(const std::filesystem::path& path) : disk_(path) {
+HeapFile::HeapFile(const std::filesystem::path& path, std::shared_ptr<DiskIo> io)
+    : HeapFile(std::make_shared<buffer::BufferPool>(
+          path, 64, buffer::ReplacementPolicy::lru, std::move(io))) {}
+
+HeapFile::HeapFile(std::shared_ptr<buffer::BufferPool> pages) : pages_(std::move(pages)) {
+    if (!pages_) throw std::invalid_argument("Heap requires a buffer pool");
+    lease_ = pages_->claim_heap();
     std::set<RecordId> internal_slots;
     std::set<RecordId> forwarding_targets;
-    for (std::uint64_t index = 1; index < disk_.page_count(); ++index) {
-        const auto page = disk_.read(static_cast<PageId>(index));
-        if (page.type() == PageType::free) {
+    const auto count = pages_->page_count();
+    for (std::uint64_t index = 1; index < count; ++index) {
+        const auto guard = pages_->read_if_allocated(static_cast<PageId>(index));
+        if (!guard || guard->page().type() != PageType::heap) {
             continue;
         }
+        const auto& page = guard->page();
         free_space_.emplace(page.id(), page.free_space());
         for (SlotId slot = 0; slot < page.count(); ++slot) {
             if (page.state(slot) == SlotState::internal) {
@@ -54,13 +65,13 @@ RecordId HeapFile::append(std::span<const std::byte> payload, SlotState state, P
         return entry.first != excluded && entry.second >= slot_size + payload.size();
     });
     if (available != free_space_.end()) {
-        auto page = disk_.read(available->first);
+        auto page = read_page(available->first);
         const auto slot = page.insert(payload, state);
         persist(page);
         return {page.id(), slot};
     }
 
-    auto page = disk_.allocate();
+    auto page = pages_->allocate().page();
     free_space_.emplace(page.id(), page.free_space());
     const auto slot = page.insert(payload, state);
     persist(page);
@@ -71,7 +82,7 @@ std::optional<Page> HeapFile::find_home(RecordId id) const {
     if (!free_space_.contains(id.page)) {
         return std::nullopt;
     }
-    auto page = disk_.read(id.page);
+    auto page = read_page(id.page);
     if (id.slot >= page.count()) {
         return std::nullopt;
     }
@@ -89,7 +100,7 @@ std::optional<Bytes> HeapFile::get(RecordId id) const {
     }
     if (page->state(id.slot) == SlotState::forwarding) {
         const auto address = page->target(id.slot);
-        return copy_payload(disk_.read(address.page), address.slot);
+        return copy_payload(read_page(address.page), address.slot);
     }
     return copy_payload(*page, id.slot);
 }
@@ -112,7 +123,7 @@ bool HeapFile::update(RecordId id, std::span<const std::byte> payload) {
     }
 
     const auto previous = home->target(id.slot);
-    auto relocated = disk_.read(previous.page);
+    auto relocated = read_page(previous.page);
     if (payload.size() <= relocated.free_space() + relocated.record(previous.slot).size()) {
         relocated.replace(previous.slot, payload);
         persist(relocated);
@@ -139,32 +150,49 @@ bool HeapFile::erase(RecordId id) {
     home->erase(id.slot);
     persist(*home);
     if (address) {
-        auto relocated = disk_.read(address->page);
+        auto relocated = read_page(address->page);
         relocated.erase(address->slot);
         persist(relocated);
     }
     return true;
 }
 
-std::vector<HeapRecord> HeapFile::scan() const {
-    std::vector<HeapRecord> records;
+void HeapFile::for_each(const std::function<bool(HeapRecord)>& visitor) const {
     for (const auto& entry : free_space_) {
-        const auto page = disk_.read(entry.first);
+        const auto page = read_page(entry.first);
         for (SlotId slot = 0; slot < page.count(); ++slot) {
             if (page.state(slot) == SlotState::live) {
-                records.push_back({{page.id(), slot}, copy_payload(page, slot)});
+                if (!visitor({{page.id(), slot}, copy_payload(page, slot)})) {
+                    return;
+                }
             } else if (page.state(slot) == SlotState::forwarding) {
                 const auto address = page.target(slot);
-                records.push_back({{page.id(), slot},
-                                   copy_payload(disk_.read(address.page), address.slot)});
+                if (!visitor({{page.id(), slot}, copy_payload(read_page(address.page), address.slot)})) {
+                    return;
+                }
             }
         }
     }
+}
+
+std::vector<HeapRecord> HeapFile::scan() const {
+    std::vector<HeapRecord> records;
+    for_each([&](HeapRecord record) {
+        records.push_back(std::move(record));
+        return true;
+    });
     return records;
 }
 
+Page HeapFile::read_page(PageId id) const {
+    return pages_->read(id).page();
+}
+
+void HeapFile::sync() const { pages_->sync(); }
+
 void HeapFile::persist(const Page& page) {
-    disk_.write(page);
+    pages_->write(page.id()).overwrite(page);
+    pages_->flush(page.id());
     free_space_.at(page.id()) = page.free_space();
 }
 

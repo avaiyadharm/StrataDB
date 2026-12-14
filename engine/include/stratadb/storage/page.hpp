@@ -4,6 +4,7 @@
 #include <compare>  // IWYU pragma: keep (required by RecordId::operator<=>)
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -20,7 +21,14 @@ using SlotId = std::uint16_t;
 using Bytes = std::vector<std::byte>;
 using PageImage = std::array<std::byte, page_size>;
 
-enum class PageType : std::uint16_t { metadata = 1, heap = 2, free = 3 };
+enum class PageType : std::uint16_t {
+    metadata = 1, heap = 2, free = 3, index_anchor = 4, index_leaf = 5, index_internal = 6
+};
+
+constexpr bool is_index_page(PageType type) {
+    return type == PageType::index_anchor || type == PageType::index_leaf ||
+           type == PageType::index_internal;
+}
 enum class SlotState : std::uint8_t { deleted, live, forwarding, internal };
 
 struct RecordId {
@@ -44,6 +52,8 @@ public:
     std::size_t count() const;
     std::size_t free_space() const;
     PageImage encode() const;
+    std::span<const std::byte> index_payload() const;
+    void set_index_payload(std::span<const std::byte> payload);
 
     SlotState state(SlotId slot) const;
     RecordId target(SlotId slot) const;
@@ -61,6 +71,9 @@ private:
                  RecordId target = {});
     void validate() const;
 
+    friend class DiskManager;
+    std::weak_ptr<const void> owner_;
+    std::uint64_t generation_ = 0;
     PageImage image_;
 };
 

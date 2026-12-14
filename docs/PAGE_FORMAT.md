@@ -35,3 +35,25 @@ The directory starts at byte 32 and grows toward the end of the page in 16-byte 
 Unused fields in each entry are zero. A forwarding entry points directly to one internal slot on a different page. Internal slots are hidden from public lookup and scans and must have exactly one owner. Deleted slots reserve their directory entry for the lifetime of the heap page. The largest payload is 4048 bytes. Empty payloads are supported.
 
 Records are opaque to the heap. The optional typed codec starts with a 16-bit field count and prefixes each field with a one-byte tag. Tags 0 through 5 encode NULL, BOOLEAN (one byte, 0 or 1), INTEGER (4 bytes), BIGINT (8 bytes), DOUBLE (IEEE 754 binary64, 8 bytes) and VARCHAR (4-byte byte count followed by the byte string). Signed integers use two's complement. Decoding rejects invalid tags, malformed fields and trailing bytes.
+## Index extension
+
+Data page types 4, 5, and 6 identify index anchors, leaves, and internal nodes. They retain the common page checksum and physical ID. Their slot count is zero and their common payload start is 4096. Offsets in this section are relative to byte 32 of the page. Existing heap-only files retain their exact layout. Older binaries reject the new page types explicitly.
+
+| Anchor offset | Width | Meaning |
+| --- | --- | --- |
+| 0 | 4 | Magic bytes `SIDX` |
+| 4 | 2 | Index format version, currently 1 |
+| 6 | 2 | Maximum number of entries or separators per node |
+| 8 | 4 | Root page ID |
+| 12 | 4052 | Reserved, zero |
+
+| Node offset | Width | Meaning |
+| --- | --- | --- |
+| 0 | 4 | Magic bytes `SIND` |
+| 4 | 4 | Owning anchor page ID |
+| 8 | 2 | Entry or separator count |
+| 10 | 2 | Reserved, zero |
+| 12 | 4 | Next leaf page ID or first internal child page ID |
+| 16 | Variable | Ordered array of entries followed by zero padding |
+
+Each leaf entry contains a signed 64-bit key, a 32-bit record page ID, and a 16-bit record slot ID. Each internal entry has the same 14-byte separator followed by the 32-bit right-child ID. A zero next-leaf ID ends the chain. Format version tags describe binary compatibility.

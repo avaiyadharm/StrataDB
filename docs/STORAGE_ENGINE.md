@@ -8,14 +8,15 @@
 | `get(id)` | Returns a copy of the record or an empty optional for an absent ID. |
 | `update(id, payload)` | Returns whether the record was found. Growing records can move to another page while retaining the original ID. |
 | `erase(id)` | Returns whether a record was removed. Compaction makes its payload space reusable. |
+| `for_each(visitor)` | Streams one record at a time in ascending record ID order. Returning false stops the scan. |
 | `scan()` | Returns a materialized snapshot in ascending home page and slot order. Each live record appears once. |
 | `sync()` | Synchronizes the database file using POSIX `fsync`. |
 
-`encode_record` and `decode_record` can translate typed fields to and from the opaque bytes accepted by the heap. `DiskManager` is a lower-level API for page allocation, bounds checking, free-page reuse, and complete positional I/O. A decoded `Page` is a caller-owned snapshot. Keep it within the lifetime of its allocation and reload it before writing if another operation has mutated the page.
+`encode_record` and `decode_record` can translate typed fields to and from the opaque bytes accepted by the heap. `DiskManager` is a lower-level API for page allocation, bounds checking, free-page reuse, and complete positional I/O. A page read from the disk manager is a caller-owned snapshot bound to its current allocation generation. Reload the page before a write if another operation modified the same allocation. Shared callers use the buffer pool guards to coordinate access.
 
 ## Limits
 
-The caller serializes access inside a process. Page checksums detect accidental corruption. Recovering a damaged file requires a valid copy. Multi-page relocations require a future write-ahead log for crash atomicity. If interruption leaves an incomplete relocation, reopen can reject the file. Synchronization covers the file descriptor. Parent-directory synchronization and power-loss durability are outside that guarantee. File growth can still occur under churn because deleted slot IDs remain reserved. Opening performs a full page validation pass and reconstructs heap metadata. The roadmap includes benchmarking and cache optimization.
+The caller serializes access inside a process. Page checksums detect accidental corruption. Recovering a damaged file requires a valid copy. Multi-page relocations require a future write-ahead log for crash atomicity. If interruption leaves an incomplete relocation, reopen can reject the file. Synchronization covers the file descriptor. Parent-directory synchronization and power-loss durability are outside that guarantee. File growth can still occur under churn because deleted slot IDs remain reserved. Opening performs a full page validation pass and reconstructs heap metadata. The [benchmark report](BENCHMARKS.md) records the current performance and comparisons.
 
 ## Storage verification
 
@@ -27,4 +28,4 @@ The caller serializes access inside a process. Page checksums detect accidental 
 | File and record invariants | Reject malformed encodings, empty existing files, checksums that fail validation, and invalid relocation references. |
 | Multiple page boundaries | Run 400 deterministic mixed operations against an in-memory reference map over repeated opens. |
 
-With Apple Clang 21.0.0 and CMake 4.5.1 on macOS, all six cases passed through CTest and directly through GoogleTest in both Debug and combined AddressSanitizer and UndefinedBehaviorSanitizer builds. The local builds used source extracted from the SHA-256-verified GoogleTest archive. Separate demo invocations reopened the same database and returned both persisted records with their original IDs.
+Storage verification also exercises deterministic I/O faults, stale allocation snapshots, streaming scan termination, and randomized decoder inputs. See [buffer and index verification](BUFFER_AND_INDEX.md) for cache and index cases.

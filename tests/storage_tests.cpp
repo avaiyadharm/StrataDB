@@ -1,3 +1,5 @@
+#include "stratadb/buffer/buffer_pool.hpp"
+#include "stratadb/index/b_plus_tree.hpp"
 #include "stratadb/storage/heap_file.hpp"
 #include "stratadb/storage/record.hpp"
 
@@ -13,12 +15,15 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
+#include <set>
 #include <source_location>
 #include <stdexcept>
 #include <string>
 #include <sys/wait.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <variant>
 #include <vector>
@@ -154,6 +159,389 @@ void disk() {
         require(manager.page_count() == 3);
     }
     require(std::filesystem::file_size(fixture.path()) == page_size * 3);
+}
+
+class FaultIo : public DiskIo {
+public:
+    ssize_t read(int fd, std::span<std::byte> bytes, off_t offset) override {
+        if (interrupt_read) {
+            interrupt_read = false;
+            errno = EINTR;
+            return -1;
+        }
+        return DiskIo::read(fd, bytes.first(std::min(bytes.size(), chunk)), offset);
+    }
+
+    ssize_t write(int fd, std::span<const std::byte> bytes, off_t offset) override {
+        if (interrupt_write) {
+            interrupt_write = false;
+            errno = EINTR;
+            return -1;
+        }
+        if (writes_before_error == 0) {
+            errno = ENOSPC;
+            return -1;
+        }
+        if (no_write_progress) return 0;
+        if (writes_before_error > 0) --writes_before_error;
+        return DiskIo::write(fd, bytes.first(std::min(bytes.size(), chunk)), offset);
+    }
+
+    int sync(int fd) override {
+        if (fail_sync) {
+            errno = EIO;
+            return -1;
+        }
+        return DiskIo::sync(fd);
+    }
+
+    std::size_t chunk = page_size;
+    int writes_before_error = -1;
+    bool interrupt_read = false;
+    bool interrupt_write = false;
+    bool fail_sync = false;
+    bool no_write_progress = false;
+};
+
+void reliability() {
+    TempDatabase fixture;
+    auto io = std::make_shared<FaultIo>();
+    {
+        DiskManager disk(fixture.path(), io);
+        io->chunk = 37;
+        io->interrupt_write = true;
+        auto stale = disk.allocate();
+        stale.insert(Bytes(20, std::byte{3}));
+        disk.write(stale);
+        io->interrupt_read = true;
+        require(disk.read(stale.id()).record(0).size() == 20);
+        disk.deallocate(stale.id());
+        auto reused = disk.allocate();
+        require(reused.id() == stale.id());
+        require_error<std::invalid_argument>([&] { disk.write(stale); });
+        const auto detached = Page::decode(reused.encode(), reused.id());
+        require_error<std::invalid_argument>([&] { disk.write(detached); });
+        io->fail_sync = true;
+        require_error<std::system_error>([&] { disk.sync(); });
+        io->fail_sync = false;
+        require_error<std::logic_error>([&] { disk.write(reused); });
+    }
+    {
+        DiskManager disk(fixture.path(), io);
+        auto page = disk.read(1);
+        page.insert(Bytes(400, std::byte{4}));
+        io->writes_before_error = 1;
+        require_error<std::system_error>([&] { disk.write(page); });
+        require_error<std::logic_error>([&] { disk.allocate(); });
+    }
+    require_error<CorruptionError>([&] { DiskManager disk(fixture.path()); });
+
+    TempDatabase interrupted_append;
+    auto append_io = std::make_shared<FaultIo>();
+    {
+        DiskManager disk(interrupted_append.path(), append_io);
+        append_io->chunk = 37;
+        append_io->writes_before_error = 1;
+        require_error<std::system_error>([&] { disk.allocate(); });
+        require(disk.page_count() == 1);
+    }
+    require_error<CorruptionError>([&] { DiskManager disk(interrupted_append.path()); });
+
+    TempDatabase zero_write;
+    auto zero_io = std::make_shared<FaultIo>();
+    {
+        DiskManager disk(zero_write.path(), zero_io);
+        zero_io->no_write_progress = true;
+        require_error<std::runtime_error>([&] { disk.allocate(); });
+        require_error<std::logic_error>([&] { disk.sync(); });
+    }
+    require(DiskManager(zero_write.path()).page_count() == 1);
+
+    TempDatabase relocating;
+    RecordId home{};
+    {
+        HeapFile heap(relocating.path());
+        home = heap.insert(Bytes(100, std::byte{1}));
+        heap.insert(Bytes(3600, std::byte{2}));
+        std::size_t seen = 0;
+        heap.for_each([&](const HeapRecord& record) {
+            require(record.id == home);
+            ++seen;
+            return false;
+        });
+        require(seen == 1);
+    }
+    { DiskManager disk(relocating.path()); disk.allocate(); }
+    auto relocation_io = std::make_shared<FaultIo>();
+    {
+        HeapFile heap(relocating.path(), relocation_io);
+        relocation_io->writes_before_error = 1;
+        require_error<std::system_error>([&] { heap.update(home, Bytes(1200, std::byte{3})); });
+        require_error<std::logic_error>([&] { heap.erase(home); });
+    }
+    require_error<CorruptionError>([&] { HeapFile heap(relocating.path()); });
+}
+
+void decoder_properties() {
+    std::mt19937 random(811);
+    for (int attempt = 0; attempt < 250; ++attempt) {
+        const auto length = static_cast<std::size_t>(random() % 96);
+        Bytes arbitrary(length);
+        for (auto& byte : arbitrary) byte = static_cast<std::byte>(random() % 256);
+        try {
+            const auto decoded = decode_record(arbitrary);
+            require(encode_record(decoded) == arbitrary);
+        } catch (const CorruptionError&) {
+        }
+
+        auto page = Page::create(7, PageType::heap);
+        page.insert(arbitrary);
+        auto image = page.encode();
+        const auto offset = static_cast<std::size_t>(random() % image.size());
+        image[offset] ^= static_cast<std::byte>(1u << (random() % 8));
+        require_error<CorruptionError>([&] { Page::decode(image, 7); });
+    }
+}
+
+void buffers() {
+    using namespace stratadb::buffer;
+    for (const auto policy : {ReplacementPolicy::lru, ReplacementPolicy::clock}) {
+        TempDatabase fixture;
+        PageId first{};
+        {
+            BufferPool pool(fixture.path(), 2, policy);
+            auto writer = pool.allocate();
+            first = writer.page().id();
+            writer.insert(Bytes(10, std::byte{4}));
+            auto second = pool.allocate();
+            const auto second_id = second.page().id();
+            require_error<std::runtime_error>([&] { pool.allocate(); });
+            require_error<std::logic_error>([&] { pool.deallocate(first); });
+            require_error<std::logic_error>([&] { pool.sync(); });
+            second = std::move(writer);
+            require_error<std::logic_error>([&] { writer.page(); });
+            { auto third = pool.allocate(); require(third.page().id() != first); }
+            require(pool.stats().evictions == 1 && pool.stats().dirty_flushes == 0);
+            second = {};
+            auto reader = pool.read(first);
+            auto moved = std::move(reader);
+            require(moved.page().record(0).front() == std::byte{4});
+            require_error<std::logic_error>([&] { reader.page(); });
+            moved = {};
+            pool.deallocate(second_id);
+            require_error<std::out_of_range>([&] { pool.pin(second_id); });
+            require(!pool.read_if_allocated(second_id));
+            { auto reused = pool.allocate(); require(reused.page().id() == second_id); }
+            pool.sync();
+            require(pool.stats().dirty_flushes == 1);
+        }
+        BufferPool reopened(fixture.path(), 2, policy);
+        require(reopened.read(first).page().record(0).size() == 10);
+        std::vector<std::jthread> workers;
+        for (int worker = 0; worker < 4; ++worker) {
+            workers.emplace_back([&] {
+                for (int i = 0; i < 30; ++i) {
+                    auto guard = reopened.write(first);
+                    const auto value = std::to_integer<unsigned>(guard.page().record(0)[0]);
+                    guard.replace(0, Bytes(10, static_cast<std::byte>(value + 1)));
+                }
+            });
+        }
+        workers.clear();
+        require(reopened.read(first).page().record(0)[0] == std::byte{124});
+        reopened.sync();
+    }
+
+    for (const auto policy : {ReplacementPolicy::lru, ReplacementPolicy::clock}) {
+        TempDatabase fixture;
+        BufferPool pool(fixture.path(), 3, policy);
+        PageId first{};
+        {
+            auto page = pool.allocate();
+            first = page.page().id();
+            page.insert(Bytes(10, std::byte{9}));
+        }
+        { auto page = pool.allocate(); }
+        { auto page = pool.allocate(); }
+        require(pool.read(first).page().record(0).size() == 10);
+        { auto page = pool.allocate(); }
+        const auto before = pool.stats();
+        require(pool.read(first).page().record(0).front() == std::byte{9});
+        const auto after = pool.stats();
+        require((after.hits != before.hits) == (policy == ReplacementPolicy::lru));
+        if (policy == ReplacementPolicy::clock) require(before.dirty_flushes == 1);
+        pool.sync();
+    }
+
+    TempDatabase fixture;
+    auto io = std::make_shared<FaultIo>();
+    BufferPool pool(fixture.path(), 1, ReplacementPolicy::clock, io);
+    PageId id{};
+    {
+        auto page = pool.allocate();
+        id = page.page().id();
+        page.insert(Bytes(10, std::byte{8}));
+    }
+    io->writes_before_error = 0;
+    require_error<std::system_error>([&] { pool.allocate(); });
+    require(pool.stats().dirty_flushes == 0 && pool.stats().evictions == 0);
+    require(pool.read(id).page().record(0).front() == std::byte{8});
+    io->writes_before_error = -1;
+    require_error<std::logic_error>([&] { pool.sync(); });
+}
+
+void index_model() {
+    using namespace stratadb::buffer;
+    using namespace stratadb::index;
+    for (const unsigned seed : {19u, 71u, 1729u}) {
+        TempDatabase fixture;
+        PageId anchor{};
+        std::set<IndexEntry> expected;
+        std::mt19937 random(seed);
+        const auto policy = seed == 71 ? ReplacementPolicy::clock : ReplacementPolicy::lru;
+        for (int round = 0; round < 3; ++round) {
+            auto pool = std::make_shared<BufferPool>(fixture.path(), seed == 19 ? 2 : 8, policy);
+            auto tree = round == 0 ? BPlusTree::create(pool, seed == 19 ? 3 : 7)
+                                   : std::make_unique<BPlusTree>(pool, anchor);
+            anchor = tree->anchor();
+            for (unsigned op = 0; op < 150; ++op) {
+                const auto key = static_cast<std::int64_t>(random() % 9) - 4;
+                const RecordId record{static_cast<PageId>(1 + random() % 28), 0};
+                const IndexEntry entry{key, record};
+                if (random() % 5 < 3) {
+                    require(tree->insert(key, record) == expected.insert(entry).second);
+                } else {
+                    require(tree->erase(key, record) == (expected.erase(entry) != 0));
+                }
+                if (op % 30 == 0) {
+                    const auto first = expected.lower_bound({key, {}});
+                    const auto last = expected.lower_bound({key + 1, {}});
+                    std::vector<RecordId> matches;
+                    for (auto i = first; i != last; ++i) matches.push_back(i->record);
+                    require(tree->find(key) == matches);
+                    require(tree->lower_bound(key) == (first == expected.end()
+                                                          ? std::nullopt : std::optional{*first}));
+                    require(tree->upper_bound(key) == (last == expected.end()
+                                                          ? std::nullopt : std::optional{*last}));
+                    require(tree->range(-2, 3) == std::vector<IndexEntry>(
+                        expected.lower_bound({-2, {}}), expected.lower_bound({3, {}})));
+                    tree->validate();
+                }
+            }
+            const auto all = tree->range(-5, 5);
+            require(std::ranges::equal(all, expected));
+            if (round == 2) {
+                for (const auto entry : all) require(tree->erase(entry.key, entry.record));
+                expected.clear();
+                tree->validate();
+                require(tree->range(-5, 5).empty());
+            }
+            tree->sync();
+        }
+        auto pool = std::make_shared<BufferPool>(fixture.path(), 1, policy);
+        BPlusTree reopened(pool, anchor);
+        require(reopened.range(-5, 5).empty());
+        require(reopened.insert(0, {1, 0}));
+        reopened.sync();
+    }
+}
+
+void index_persistence() {
+    using namespace stratadb::buffer;
+    using namespace stratadb::index;
+    TempDatabase fixture;
+    PageId anchor{};
+    PageId other_anchor{};
+    std::vector<RecordId> records;
+    {
+        auto pool = std::make_shared<BufferPool>(fixture.path(), 8);
+        HeapFile heap(pool);
+        require_error<std::logic_error>([&] { HeapFile duplicate(pool); });
+        auto tree = BPlusTree::create(pool, 4);
+        auto other = BPlusTree::create(pool, 3);
+        anchor = tree->anchor();
+        other_anchor = other->anchor();
+        require_error<std::logic_error>([&] { BPlusTree duplicate(pool, anchor); });
+        for (int i = 35; i >= 0; --i) {
+            const auto id = heap.insert(Bytes(220, static_cast<std::byte>(i)));
+            records.push_back(id);
+            require(tree->insert(i - 20, id));
+            require(other->insert(0, id));
+        }
+        require(tree->insert(std::numeric_limits<std::int64_t>::min(), records.front()));
+        require(tree->insert(std::numeric_limits<std::int64_t>::max(), records.back()));
+        require(!tree->upper_bound(std::numeric_limits<std::int64_t>::max()));
+        require(tree->lower_bound(std::numeric_limits<std::int64_t>::min())->record == records.front());
+        require(tree->lower_bound(std::numeric_limits<std::int64_t>::max())->record == records.back());
+        require(tree->insert(100, {10000, 0}));
+        const auto exists = [&](RecordId id) { return heap.get(id).has_value(); };
+        require_error<CorruptionError>([&] { tree->validate(exists); });
+        require(tree->erase(100, {10000, 0}));
+        tree->validate(exists);
+        other->validate(exists);
+        heap.sync();
+    }
+    const auto child = ::fork();
+    if (child < 0) throw std::system_error(errno, std::generic_category(), "fork index test");
+    if (child == 0) {
+        try {
+            auto pool = std::make_shared<BufferPool>(fixture.path(), 3, ReplacementPolicy::clock);
+            HeapFile heap(pool);
+            BPlusTree tree(pool, anchor);
+            BPlusTree other(pool, other_anchor);
+            require(std::ranges::is_sorted(other.find(0)));
+            require(other.find(0).size() == records.size());
+            require(heap.scan().size() == records.size());
+            require(tree.erase(15, records.front()));
+            require(tree.insert(-100, records.front()));
+            tree.sync();
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            ::_exit(EXIT_FAILURE);
+        }
+        ::_exit(EXIT_SUCCESS);
+    }
+    int status = 0;
+    pid_t finished;
+    do {
+        finished = ::waitpid(child, &status, 0);
+    } while (finished == -1 && errno == EINTR);
+    require(finished == child && WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+    auto pool = std::make_shared<BufferPool>(fixture.path(), 4);
+    HeapFile heap(pool);
+    BPlusTree tree(pool, anchor);
+    require(tree.find(15).empty());
+    require(tree.find(-100) == std::vector{records.front()});
+    tree.validate([&](RecordId id) { return heap.get(id).has_value(); });
+}
+
+void index_corruption() {
+    using namespace stratadb::buffer;
+    using namespace stratadb::index;
+    TempDatabase fixture;
+    PageId anchor{};
+    {
+        auto pool = std::make_shared<BufferPool>(fixture.path(), 1);
+        auto tree = BPlusTree::create(pool, 3);
+        anchor = tree->anchor();
+        for (PageId page = 1; page < 15; ++page) require(tree->insert(page, {page, 0}));
+        tree->sync();
+        Bytes leaf;
+        for (PageId page = 1; page < pool->page_count(); ++page) {
+            if (pool->page_type(page) == PageType::index_leaf) {
+                const auto original = pool->read(page);
+                const auto bytes = original.page().index_payload();
+                leaf.assign(bytes.begin(), bytes.end());
+                break;
+            }
+        }
+        require(!leaf.empty());
+        pool->allocate(PageType::index_leaf).set_index_payload(leaf);
+        pool->sync();
+        require_error<CorruptionError>([&] { tree->validate(); });
+    }
+    auto pool = std::make_shared<BufferPool>(fixture.path(), 2);
+    require_error<CorruptionError>([&] { BPlusTree corrupted(pool, anchor); });
 }
 
 void corruption() {
@@ -306,13 +694,21 @@ void model() {
 TEST(Storage, Codec) { codec(); }
 TEST(Storage, Pages) { pages(); }
 TEST(Storage, Disk) { disk(); }
+TEST(Storage, Reliability) { reliability(); }
+TEST(Storage, DecoderProperties) { decoder_properties(); }
+TEST(Storage, Buffers) { buffers(); }
+TEST(Storage, IndexModel) { index_model(); }
+TEST(Storage, IndexPersistence) { index_persistence(); }
+TEST(Storage, IndexCorruption) { index_corruption(); }
 TEST(Storage, Corruption) { corruption(); }
 TEST(Storage, Relocation) { relocation(); }
 TEST(Storage, Model) { model(); }
 #else
 int main(int argc, char* argv[]) {
     const std::map<std::string_view, void (*)()> cases{
-        {"codec", codec}, {"pages", pages}, {"disk", disk}, {"corruption", corruption},
+        {"codec", codec}, {"pages", pages}, {"disk", disk}, {"reliability", reliability}, {"buffers", buffers}, {"decoder_properties", decoder_properties},
+        {"index_model", index_model}, {"index_persistence", index_persistence},
+        {"index_corruption", index_corruption}, {"corruption", corruption},
         {"relocation", relocation}, {"model", model},
     };
     if (argc != 2 || !cases.contains(argv[1])) {

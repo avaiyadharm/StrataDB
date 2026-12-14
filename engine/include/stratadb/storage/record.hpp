@@ -2,8 +2,12 @@
 
 #include "stratadb/storage/page.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace stratadb::storage {
 

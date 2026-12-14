@@ -1,7 +1,9 @@
 #include "stratadb/storage/heap_file.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <set>
+#include <stdexcept>
 
 namespace stratadb::storage {
 namespace {

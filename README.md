@@ -1,6 +1,6 @@
 # StrataDB
 
-StrataDB is a C++20 database engine project. **V1 Storage Foundation** implements a persistent heap with variable-length records, stable record IDs, a typed record codec, and fixed-size pages.
+StrataDB is a C++20 database engine project. Its storage engine implements a persistent heap with variable-length records, stable record IDs, a typed record codec, and fixed-size pages.
 
 ## Build and test
 
@@ -13,6 +13,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 The six storage tests run directly through CTest on a clean machine. When GoogleTest is installed, CMake registers the same cases with GoogleTest. Pass `-DSTRATADB_FETCH_GTEST=ON` to download the pinned GoogleTest release, as CI does. Pass `-DSTRATADB_SANITIZERS=ON` in a separate build directory to enable AddressSanitizer and UndefinedBehaviorSanitizer.
+
+Open the repository root in Antigravity and configure CMake using the commands above. With Unix Makefiles or Ninja, CMake writes `build/compile_commands.json`, which clangd reads through `.clangd`. Use clangd as the C++ language server and restart it after the first configure if the editor still shows stale diagnostics.
 
 ## Try the storage engine
 
@@ -29,7 +31,7 @@ The first two commands print the assigned record IDs. The last command lists tho
 
 ## Scope
 
-V1 supports one heap per file with an exclusive file lock and explicit `sync()`. Its recovery guarantees cover normal reopen and process exit after synchronization. Crash-atomic operations, transaction recovery, SQL, networking and replication are later milestones.
+StrataDB supports one heap per file with an exclusive file lock and explicit `sync()`. Its recovery guarantees cover normal reopen and process exit after synchronization. The roadmap covers crash-atomic operations, transaction recovery, SQL, networking, and replication.
 
 - [Architecture and roadmap](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)

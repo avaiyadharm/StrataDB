@@ -2,6 +2,7 @@
 
 #include "stratadb/storage/page.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <set>
 

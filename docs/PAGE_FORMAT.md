@@ -1,4 +1,4 @@
-# StrataDB V1 page format
+# StrataDB page format
 
 The file comprises contiguous 4096-byte pages. Page IDs are unsigned 32-bit physical page numbers. All multibyte fields use little-endian byte order. Page zero is metadata. The file length is authoritative for the page count and must be a positive multiple of the page size.
 
@@ -13,7 +13,7 @@ The file comprises contiguous 4096-byte pages. Page IDs are unsigned 32-bit phys
 | 12 | 2 | Payload start, initially 4096 |
 | 14 | 2 | Reserved, zero |
 | 16 | 4 | FNV-1a integrity checksum of all 4096 bytes, with this field treated as zero |
-| 20 | 8 | Reserved for page LSN, zero in V1 |
+| 20 | 8 | Reserved for page LSN, currently zero |
 | 28 | 4 | Reserved, zero |
 
 Page zero stores ASCII `STRATADB` at offset 32, version 1 as a 32-bit field at offset 40 and page size as a 32-bit field at offset 44. Its remaining bytes and the body of free pages are zero. New disk pages begin zeroed except for their headers.

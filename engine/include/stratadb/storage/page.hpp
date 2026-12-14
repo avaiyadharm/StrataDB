@@ -1,7 +1,7 @@
 #pragma once
 
 #include <array>
-#include <compare>
+#include <compare>  // IWYU pragma: keep (required by RecordId::operator<=>)
 #include <cstddef>
 #include <cstdint>
 #include <span>

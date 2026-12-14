@@ -3,20 +3,30 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <random>
 #include <source_location>
-#include <string_view>
+#include <stdexcept>
+#include <string>
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
+#include <variant>
+#include <vector>
 
 #ifdef STRATADB_USE_GTEST
 #include <gtest/gtest.h>
+#else
+#include <string_view>
 #endif
 
 namespace {

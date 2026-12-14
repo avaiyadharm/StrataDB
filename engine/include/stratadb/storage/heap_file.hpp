@@ -2,8 +2,11 @@
 
 #include "stratadb/storage/disk_manager.hpp"
 
+#include <cstddef>
+#include <filesystem>
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace stratadb::storage {

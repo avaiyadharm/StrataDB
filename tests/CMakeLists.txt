@@ -3,8 +3,10 @@ if(NOT GTest_FOUND AND STRATADB_FETCH_GTEST)
     include(FetchContent)
     FetchContent_Declare(googletest
         URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz
-        URL_HASH SHA256=7b42b4d6ed48810c5362c265a17faebe90dc2373c885e521643abe9edde4e26e
+        URL_HASH SHA256=7b42b4d6ed48810c5362c265a17faebe90dc2373c885e5216439d37927f02926
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        TIMEOUT 30
+        INACTIVITY_TIMEOUT 15
     )
     FetchContent_MakeAvailable(googletest)
 endif()
@@ -18,6 +20,8 @@ if(TARGET GTest::gtest_main)
     target_compile_definitions(stratadb_storage_tests PRIVATE STRATADB_USE_GTEST)
     include(GoogleTest)
     gtest_discover_tests(stratadb_storage_tests DISCOVERY_MODE PRE_TEST)
+elseif(STRATADB_FETCH_GTEST)
+    message(FATAL_ERROR "GoogleTest was requested but GTest::gtest_main is unavailable")
 else()
     message(STATUS "GoogleTest unavailable, using the dependency-free CTest runner")
     foreach(test codec pages disk corruption relocation model)

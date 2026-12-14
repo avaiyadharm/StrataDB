@@ -15,9 +15,9 @@
 
 ## Limits
 
-The caller serializes access inside a process. Page checksums detect accidental corruption. Recovering a damaged file requires a valid copy. Multi-page relocations require a future write-ahead log for crash atomicity. If interruption leaves an incomplete relocation, reopen can reject the file. The synchronization boundary covers the file descriptor. V1 provides no parent-directory sync or power-loss guarantee. File growth can still occur under churn because deleted slot IDs remain reserved. Opening performs a full page validation pass and reconstructs heap metadata. Benchmarking and cache optimization start in V2.
+The caller serializes access inside a process. Page checksums detect accidental corruption. Recovering a damaged file requires a valid copy. Multi-page relocations require a future write-ahead log for crash atomicity. If interruption leaves an incomplete relocation, reopen can reject the file. Synchronization covers the file descriptor. Parent-directory synchronization and power-loss durability are outside that guarantee. File growth can still occur under churn because deleted slot IDs remain reserved. Opening performs a full page validation pass and reconstructs heap metadata. The roadmap includes benchmarking and cache optimization.
 
-## V1 acceptance
+## Storage verification
 
 | Check | Evidence |
 | --- | --- |
@@ -27,4 +27,4 @@ The caller serializes access inside a process. Page checksums detect accidental 
 | File and record invariants | Reject malformed encodings, empty existing files, checksums that fail validation, and invalid relocation references. |
 | Multiple page boundaries | Run 400 deterministic mixed operations against an in-memory reference map over repeated opens. |
 
-All six CTest cases passed with Apple Clang 21.0.0 and CMake 4.5.1 on macOS, both in Debug and with AddressSanitizer and UndefinedBehaviorSanitizer. Independent parsing of the demo database confirmed its metadata, little-endian slot layout, typed record bytes, and page checksums. The local runner used the offline CTest path because the GoogleTest download could not resolve GitHub. The Linux CI job remains unverified locally.
+With Apple Clang 21.0.0 and CMake 4.5.1 on macOS, all six cases passed through CTest and directly through GoogleTest in both Debug and combined AddressSanitizer and UndefinedBehaviorSanitizer builds. The local builds used source extracted from the SHA-256-verified GoogleTest archive. Separate demo invocations reopened the same database and returned both persisted records with their original IDs.

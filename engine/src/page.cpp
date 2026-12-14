@@ -3,6 +3,7 @@
 #include "encoding.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <string_view>
 
 namespace stratadb::storage {

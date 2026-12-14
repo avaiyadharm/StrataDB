@@ -3,9 +3,13 @@
 
 #include <array>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <variant>
 
 int main(int argc, char* argv[]) {
     using namespace stratadb::storage;

@@ -3,12 +3,21 @@ on: [push, pull_request]
 jobs:
   storage:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         sanitizers: ["OFF", "ON"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSTRATADB_SANITIZERS=${{ matrix.sanitizers }} -DSTRATADB_FETCH_GTEST=ON
-      - run: cmake --build build --parallel
-      - run: ctest --test-dir build --output-on-failure
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+          -DSTRATADB_SANITIZERS=${{ matrix.sanitizers }} -DSTRATADB_FETCH_GTEST=ON
+          -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --no-tests=error

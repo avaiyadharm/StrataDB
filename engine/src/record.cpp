@@ -2,9 +2,9 @@
 
 #include "encoding.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 
 namespace stratadb::storage {

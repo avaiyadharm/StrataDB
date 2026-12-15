@@ -2,9 +2,15 @@
 
 #include "encoding.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace stratadb::raft {
 namespace {

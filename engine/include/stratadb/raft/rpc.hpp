@@ -2,7 +2,9 @@
 
 #include "stratadb/raft/node.hpp"
 
+#include <cstddef>
 #include <span>
+#include <vector>
 
 namespace stratadb::raft {
 

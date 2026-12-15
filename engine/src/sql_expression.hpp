@@ -12,9 +12,9 @@ enum class Op {
 struct Expr {
     Op op;
     Value value{};
-    std::string name;
-    std::string qualifier;
-    std::vector<std::unique_ptr<Expr>> args;
+    std::string name{};
+    std::string qualifier{};
+    std::vector<std::unique_ptr<Expr>> args{};
 };
 
 using Expression = std::unique_ptr<Expr>;

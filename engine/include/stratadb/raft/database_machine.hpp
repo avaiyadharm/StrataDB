@@ -3,6 +3,14 @@
 #include "stratadb/raft/node.hpp"
 #include "stratadb/relational/database.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace stratadb::raft {
 
 enum class MutationKind : std::int32_t { create_table = 1, insert = 2, update = 3, erase = 4 };

@@ -3,14 +3,27 @@
 #include "stratadb/raft/rpc.hpp"
 #include "stratadb/storage/disk_manager.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <exception>
+#include <filesystem>
 #include <iostream>
+#include <memory>
+#include <ratio>
 #include <source_location>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
 #include <sys/wait.h>
 #include <unistd.h>
 

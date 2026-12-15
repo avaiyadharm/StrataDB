@@ -17,6 +17,25 @@ jobs:
           -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON
       - name: Build
         run: cmake --build build --parallel
+      - name: Verify integration tests are registered
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          listing = subprocess.check_output(
+              ["ctest", "--test-dir", "build", "--show-only=json-v1"], text=True
+          )
+          registered = {test["name"] for test in json.loads(listing)["tests"]}
+          required = {
+              "network.integration", "relational.sql_differential",
+              "raft.election", "raft.partition", "raft.schedules",
+              "raft.persistence", "raft.rpc", "replication.convergence",
+              "replication.recovery", "replication.processes",
+          }
+          if missing := required - registered:
+              raise SystemExit("Missing required tests: " + ", ".join(sorted(missing)))
+          PY
       - name: Test
         env:
           UBSAN_OPTIONS: halt_on_error=1

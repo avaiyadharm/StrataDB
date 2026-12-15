@@ -28,7 +28,7 @@ See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational desi
 | SQL execution | Catalog, SQL parser, planner, execution and EXPLAIN | Execute supported SQL against the custom heap and validate results |
 | Transactions and recovery | Serialized transactions, physical redo and synchronous checkpoints. Concurrent locking and deadlock handling are planned. | Process crash tests and documented isolation guarantees |
 | Server and clients | Loopback TCP, remote CLI, typed Python SDK, streaming and telemetry. Authentication and gateway are planned. | End-to-end client workflows and frame validation |
-| Replication | Replication, quorum commits, elections and failover | Three-node failure and partition tests |
+| Replication | Fixed three-node Raft and transactional logical mutations over loopback. Clustered SQL, snapshots and multi-host operation are deferred. | Seeded partition tests, three-process failover and database recovery |
 | Studio | Studio and live engine visualizations | Browser workflows backed by the engine |
 | Performance and packaging | Profiling, reproducible benchmarks, packaging and portfolio release | Reproducible results, release documentation and demonstration |
 
@@ -37,3 +37,5 @@ See [shared page ownership and index invariants](docs/BUFFER_AND_INDEX.md) and [
 ## Development standards
 
 Use C++20 without compiler extensions. Build with warnings enabled on Apple Clang, Clang or GCC. Use four spaces and explicit fixed-width fields in the disk format. Run CTest for each storage change and use an AddressSanitizer and UndefinedBehaviorSanitizer build for local verification. Linux and macOS CI should run from clean build directories.
+
+See [replicated application and durability](docs/DISTRIBUTED_ARCHITECTURE.md) and [consensus and peer protocol](docs/RAFT_CONSENSUS.md).

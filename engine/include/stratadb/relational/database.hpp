@@ -10,6 +10,7 @@
 #include <string_view>
 
 namespace stratadb::storage { class DiskIo; }
+namespace stratadb::raft { class DatabaseMachine; }
 
 namespace stratadb::relational {
 
@@ -106,6 +107,9 @@ public:
 private:
     struct Impl;
     friend class Session;
+    friend class stratadb::raft::DatabaseMachine;
+    std::uint64_t replica_applied_index() const;
+    void advance_replica_index(std::uint64_t index);
     Database(std::shared_ptr<Impl> impl, std::shared_ptr<const void> identity);
     const std::shared_ptr<const void>& identity() const;
     SessionScheduler& scheduler();

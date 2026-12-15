@@ -39,7 +39,7 @@ Use `./build/stratadb_server school.sdb 8818` and connect with `./build/stratadb
 
 ## Scope
 
-Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. Replication remains on the roadmap.
+Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. An experimental three-process replica cluster runs a fixed set of logical writes over loopback. The standalone server still provides the full existing SQL interface.
 
 - [Architecture and roadmap](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)
@@ -53,3 +53,6 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 - [Query execution](docs/QUERY_EXECUTION.md)
 - [Session and query engineering report](docs/SESSION_QUERY_REPORT.md)
 - [Optimizer and local TCP verification](docs/OPTIMIZER_NETWORK_REPORT.md)
+- [Replicated StrataDB](docs/DISTRIBUTED_ARCHITECTURE.md)
+- [Run the local replica experiment](docs/CLUSTER_DEPLOYMENT.md)
+- [Replication engineering report](docs/DISTRIBUTED_REPORT.md)

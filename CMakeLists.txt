@@ -53,3 +53,7 @@ stratadb_compiler_options(stratadb_server)
 add_executable(stratadb_remote examples/remote_sql.cpp)
 target_link_libraries(stratadb_remote PRIVATE stratadb_network)
 stratadb_compiler_options(stratadb_remote)
+
+add_executable(stratadb_replica examples/replica.cpp)
+target_link_libraries(stratadb_replica PRIVATE stratadb_replication)
+stratadb_compiler_options(stratadb_replica)

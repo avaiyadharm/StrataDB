@@ -187,6 +187,7 @@ Bytes table_entry(const TableInfo& info) {
 
 namespace {
 constexpr std::int32_t statistics_kind = 4;
+constexpr std::int32_t replica_progress_kind = 5;
 constexpr std::size_t sample_limit = 128;
 }
 
@@ -215,6 +216,7 @@ struct Database::Impl {
     void load_catalog() {
         catalog = std::make_unique<HeapFile>(pool, catalog_owner);
         next_id = catalog_owner + 1;
+        replica_progress.reset();
         std::vector<std::pair<RecordId, Row>> pending;
         std::vector<std::pair<RecordId, Row>> pending_statistics;
         std::set<std::uint32_t> ids;
@@ -222,6 +224,13 @@ struct Database::Impl {
             catalog->for_each([&](HeapRecord record) {
                 auto fields = decode_record(record.payload);
                 const auto kind = std::get<std::int32_t>(fields.at(0));
+                if (kind == replica_progress_kind) {
+                    if (fields.size() != 2 || replica_progress) throw CorruptionError("Invalid replica catalog marker");
+                    const auto index = std::get<std::int64_t>(fields[1]);
+                    if (index <= 0) throw CorruptionError("Invalid replica applied index");
+                    replica_progress = {record.id, static_cast<std::uint64_t>(index)};
+                    return true;
+                }
                 if (kind == statistics_kind) {
                     pending_statistics.emplace_back(record.id, std::move(fields));
                     return true;
@@ -570,6 +579,7 @@ struct Database::Impl {
 
     std::shared_ptr<buffer::BufferPool> pool;
     std::unique_ptr<HeapFile> catalog;
+    std::optional<std::pair<RecordId, std::uint64_t>> replica_progress;
     std::map<std::string, Table, std::less<>> tables;
     CatalogMutex mutex;
     SessionScheduler scheduler;
@@ -641,6 +651,29 @@ void Database::statement(const std::function<void()>& operation) {
     std::lock_guard lock(impl_->mutex);
     impl_->require_open(identity());
     impl_->mutate(identity(), operation);
+}
+
+std::uint64_t Database::replica_applied_index() const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    return impl_->replica_progress ? impl_->replica_progress->second : 0;
+}
+
+void Database::advance_replica_index(std::uint64_t index) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open(identity());
+    const auto previous = impl_->replica_progress ? impl_->replica_progress->second : 0;
+    if (!impl_->owner || index != previous + 1 || !std::in_range<std::int64_t>(index)) {
+        throw std::logic_error("Replica progress requires an active transaction and consecutive index");
+    }
+    const auto bytes = encode_record(Row{replica_progress_kind, static_cast<std::int64_t>(index)});
+    if (impl_->replica_progress) {
+        auto& [record, applied] = *impl_->replica_progress;
+        if (!impl_->catalog->update(record, bytes)) throw CorruptionError("Missing replica catalog marker");
+        applied = index;
+    } else {
+        impl_->replica_progress = {impl_->catalog->insert(bytes), index};
+    }
 }
 
 TableId Database::create_table(std::string name, std::vector<Column> columns) {

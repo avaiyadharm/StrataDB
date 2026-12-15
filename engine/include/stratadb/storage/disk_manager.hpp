@@ -22,7 +22,8 @@ public:
 
 class DiskManager {
 public:
-    explicit DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io = {});
+    explicit DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io = {},
+                         FileFormat format = FileFormat::storage);
     ~DiskManager();
 
     DiskManager(const DiskManager&) = delete;
@@ -30,7 +31,10 @@ public:
 
     std::uint64_t page_count() const { return page_count_; }
     Page read(PageId id) const;
-    Page allocate(PageType type = PageType::heap);
+    Page allocate(PageType type = PageType::heap, HeapOwner owner = 0);
+    std::vector<PageId> heap_pages(HeapOwner owner) const;
+    std::vector<HeapOwner> heap_owners() const;
+    FileFormat format() const noexcept { return format_; }
     void write(const Page& page);
     void deallocate(PageId id);
     void sync() const;
@@ -52,6 +56,8 @@ private:
     int fd_ = -1;
     std::uint64_t page_count_ = 0;
     std::set<PageId> free_pages_;
+    std::map<HeapOwner, std::set<PageId>> heap_directory_;
+    FileFormat format_;
 };
 
 }  // namespace stratadb::storage

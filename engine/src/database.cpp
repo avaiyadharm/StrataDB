@@ -1,0 +1,685 @@
+#include "stratadb/relational/database.hpp"
+
+#include "stratadb/index/b_plus_tree.hpp"
+#include "stratadb/storage/heap_file.hpp"
+
+#include "encoding.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
+
+namespace stratadb::relational {
+namespace {
+using namespace storage;
+using index::BPlusTree;
+using index::IndexEntry;
+
+constexpr std::int32_t table_kind = 1;
+constexpr std::int32_t index_kind = 2;
+constexpr std::int32_t retired_kind = 3;
+
+bool named(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+void check_name(std::string_view name) {
+    if (name.empty() || name.size() > 63 || !named(name.front()) ||
+        !std::ranges::all_of(name, [](char c) { return named(c) || (c >= '0' && c <= '9'); })) {
+        throw std::invalid_argument("Invalid catalog identifier");
+    }
+}
+
+void check_columns(std::vector<Column>& columns) {
+    if (columns.empty() || columns.size() > 64) throw std::invalid_argument("Invalid column count");
+    std::set<std::string> names;
+    bool primary = false;
+    for (auto& col : columns) {
+        check_name(col.name);
+        if (col.type < Type::integer || col.type > Type::varchar ||
+            !names.insert(col.name).second || (col.primary && std::exchange(primary, true)) ||
+            (col.type == Type::varchar ? col.length == 0 || col.length > max_record_size : col.length != 0)) {
+            throw std::invalid_argument("Invalid or duplicate column definition");
+        }
+        if (col.primary) {
+            col.nullable = false;
+            col.unique = true;
+        }
+    }
+}
+
+std::size_t column_number(const TableInfo& table, std::string_view name) {
+    const auto found = std::ranges::find(table.columns, name, &Column::name);
+    if (found == table.columns.end()) throw std::invalid_argument("Unknown column " + std::string(name));
+    return static_cast<std::size_t>(found - table.columns.begin());
+}
+
+bool null(const Value& value) { return std::holds_alternative<std::monostate>(value); }
+bool integer_type(Type type) { return type == Type::integer || type == Type::bigint; }
+
+std::optional<std::int64_t> key(const Value& value) {
+    if (null(value)) return std::nullopt;
+    if (const auto* small = std::get_if<std::int32_t>(&value)) return *small;
+    return std::get<std::int64_t>(value);
+}
+
+Value coerce(const Column& column, const Value& value, bool predicate = false) {
+    if (null(value)) {
+        if (column.nullable || predicate) return value;
+        throw std::invalid_argument("NULL violates " + column.name);
+    }
+    const auto* small = std::get_if<std::int32_t>(&value);
+    const auto* large = std::get_if<std::int64_t>(&value);
+    if (column.type == Type::integer) {
+        if (small) return value;
+        if (large && std::in_range<std::int32_t>(*large)) return static_cast<std::int32_t>(*large);
+    }
+    if (column.type == Type::bigint) {
+        if (small) return static_cast<std::int64_t>(*small);
+        if (large) return value;
+    }
+    if (column.type == Type::real) {
+        if (small) return static_cast<double>(*small);
+        if (large) {
+            const auto number = static_cast<double>(*large);
+            if (number < 0x1p63 && static_cast<std::int64_t>(number) == *large) return number;
+        }
+        if (const auto* real = std::get_if<double>(&value); real && std::isfinite(*real)) {
+            return *real == 0 ? 0.0 : *real;
+        }
+    }
+    if (column.type == Type::boolean && std::holds_alternative<bool>(value)) return value;
+    if (column.type == Type::varchar) {
+        if (const auto* text = std::get_if<std::string>(&value);
+            text && (predicate || text->size() <= column.length)) return value;
+    }
+    throw std::invalid_argument("Value out of range or incompatible with " + column.name);
+}
+
+Value add(const Value& lhs, const Value& rhs) {
+    if (null(lhs) || null(rhs)) return {};
+    if (const auto* number = std::get_if<double>(&lhs)) {
+        const auto sum = *number + std::get<double>(rhs);
+        if (!std::isfinite(sum)) throw std::invalid_argument("DOUBLE addition overflow");
+        return sum;
+    }
+    const auto a = *key(lhs);
+    const auto b = *key(rhs);
+    if ((b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) ||
+        (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b)) {
+        throw std::invalid_argument("Integer addition overflow");
+    }
+    return a + b;
+}
+
+Row normalize(const TableInfo& table, Row row) {
+    if (row.size() != table.columns.size()) throw std::invalid_argument("Wrong number of column values");
+    for (std::size_t i = 0; i < row.size(); ++i) row[i] = coerce(table.columns[i], row[i]);
+    return row;
+}
+
+Row decode_row(const TableInfo& table, const Bytes& bytes) {
+    auto row = decode_record(bytes);
+    try {
+        if (normalize(table, row) != row) throw CorruptionError("Noncanonical row");
+    } catch (const std::invalid_argument&) {
+        throw CorruptionError("Stored row violates catalog schema");
+    }
+    return row;
+}
+
+struct Bound {
+    std::size_t column;
+    Compare comparison;
+    Value value;
+};
+
+bool matches(const Row& row, const std::optional<Bound>& predicate) {
+    if (!predicate) return true;
+    const auto& [column, comparison, expected] = *predicate;
+    const auto& value = row[column];
+    if (comparison == Compare::is_null) return null(value);
+    if (comparison == Compare::is_not_null) return !null(value);
+    if (null(value) || null(expected)) return false;
+    switch (comparison) {
+    case Compare::equal: return value == expected;
+    case Compare::unequal: return value != expected;
+    case Compare::less: return value < expected;
+    case Compare::less_equal: return value <= expected;
+    case Compare::greater: return value > expected;
+    case Compare::greater_equal: return value >= expected;
+    default: throw std::invalid_argument("Invalid comparison");
+    }
+}
+
+std::optional<Bound> bind_predicate(const TableInfo& table, const std::optional<Predicate>& predicate) {
+    if (!predicate) return {};
+    const auto col = column_number(table, predicate->column);
+    return Bound{col, predicate->comparison, coerce(table.columns[col], predicate->value, true)};
+}
+
+std::uint32_t unsigned_field(const Value& field) {
+    const auto value = std::get<std::int64_t>(field);
+    if (!std::in_range<std::uint32_t>(value)) throw CorruptionError("Invalid catalog ID or size");
+    return static_cast<std::uint32_t>(value);
+}
+
+Bytes table_entry(const TableInfo& info) {
+    Row record{table_kind, static_cast<std::int64_t>(info.id), info.name};
+    for (const auto& col : info.columns) {
+        record.insert(record.end(), {col.name, static_cast<std::int32_t>(col.type),
+            static_cast<std::int64_t>(col.length), col.nullable, col.primary, col.unique});
+    }
+    return encode_record(record);
+}
+}  // namespace
+
+struct Database::Impl {
+    struct Index {
+        IndexInfo info;
+        std::size_t column;
+        RecordId catalog_row;
+        std::unique_ptr<BPlusTree> tree;
+    };
+
+    struct Table {
+        TableInfo info;
+        RecordId catalog_row;
+        std::unique_ptr<HeapFile> heap;
+        std::vector<Index> indexes;
+    };
+
+    Impl(const std::filesystem::path& path, std::size_t frames)
+        : pool(std::make_shared<buffer::BufferPool>(path, frames, buffer::ReplacementPolicy::lru,
+                                                   nullptr, FileFormat::relational)),
+          catalog(pool, catalog_owner) {
+        std::vector<std::pair<RecordId, Row>> pending;
+        std::set<std::uint32_t> ids;
+        try {
+            catalog.for_each([&](HeapRecord record) {
+                auto fields = decode_record(record.payload);
+                const auto kind = std::get<std::int32_t>(fields.at(0));
+                const auto id = unsigned_field(fields.at(1));
+                if (id <= catalog_owner || !ids.insert(id).second) throw CorruptionError("Duplicate catalog ID");
+                next_id = std::max(next_id, static_cast<std::uint64_t>(id) + 1);
+                if (kind == retired_kind && fields.size() == 2) return true;
+                if (kind == index_kind && fields.size() == 6) {
+                    pending.emplace_back(record.id, std::move(fields));
+                    return true;
+                }
+                if (kind != table_kind || fields.size() < 9 || (fields.size() - 3) % 6) {
+                    throw CorruptionError("Malformed catalog table");
+                }
+                TableInfo info{id, std::get<std::string>(fields[2]), {}};
+                check_name(info.name);
+                for (std::size_t i = 3; i < fields.size(); i += 6) {
+                    info.columns.push_back({std::get<std::string>(fields[i]),
+                        static_cast<Type>(std::get<std::int32_t>(fields[i + 1])),
+                        unsigned_field(fields[i + 2]), std::get<bool>(fields[i + 3]),
+                        std::get<bool>(fields[i + 4]), std::get<bool>(fields[i + 5])});
+                }
+                check_columns(info.columns);
+                const auto name = info.name;
+                if (!tables.emplace(name, Table{std::move(info), record.id,
+                                                std::make_unique<HeapFile>(pool, id), {}}).second) {
+                    throw CorruptionError("Duplicate catalog table name");
+                }
+                return true;
+            });
+            std::set<PageId> anchors;
+            for (const auto& [record, fields] : pending) {
+                auto& table = by_id(unsigned_field(fields[3]));
+                IndexInfo info{unsigned_field(fields[1]), std::get<std::string>(fields[2]),
+                               std::get<std::string>(fields[4])};
+                check_name(info.name);
+                const auto col = column_number(table.info, info.column);
+                const auto anchor = unsigned_field(fields[5]);
+                if (!integer_type(table.info.columns[col].type) || find_index(info.name) ||
+                    !anchors.insert(anchor).second) throw CorruptionError("Invalid catalog index");
+                table.indexes.push_back({std::move(info), col, record,
+                                         std::make_unique<BPlusTree>(pool, anchor)});
+            }
+            for (const auto id : pool->heap_owners()) if (id != catalog_owner) by_id(id);
+            validate();
+        } catch (const std::bad_variant_access&) {
+            throw CorruptionError("Invalid catalog field type");
+        } catch (const std::invalid_argument&) {
+            throw CorruptionError("Invalid catalog definition");
+        } catch (const std::out_of_range&) {
+            throw CorruptionError("Missing catalog field or page");
+        }
+    }
+
+    Table& by_id(TableId id) {
+        for (auto& [name, table] : tables) if (table.info.id == id) return table;
+        throw CorruptionError("Heap or index has an unknown table owner");
+    }
+
+    Table& by_name(std::string_view name) {
+        const auto found = tables.find(name);
+        if (found == tables.end()) throw std::invalid_argument("Unknown table " + std::string(name));
+        return found->second;
+    }
+
+    const Index* find_index(std::string_view name) const {
+        for (const auto& [ignored, table] : tables) {
+            for (const auto& idx : table.indexes) if (idx.info.name == name) return &idx;
+        }
+        return nullptr;
+    }
+
+    static const Index* choose(const Table& table, const std::optional<Bound>& condition,
+                               bool force_scan = false) {
+        if (force_scan || !condition || null(condition->value) ||
+            condition->comparison == Compare::unequal ||
+            condition->comparison == Compare::is_null ||
+            condition->comparison == Compare::is_not_null) return nullptr;
+        for (const auto& idx : table.indexes) if (idx.column == condition->column) return &idx;
+        return nullptr;
+    }
+
+    template<class Visitor>
+    static void visit(const Table& table, const std::optional<Bound>& condition,
+                      const Index* idx, Visitor&& visitor) {
+        if (idx) {
+            const auto limit = *key(condition->value);
+            const auto comparison = condition->comparison;
+            const bool upper = comparison == Compare::less || comparison == Compare::less_equal;
+            const auto start = upper ? std::numeric_limits<std::int64_t>::min() : limit;
+            idx->tree->for_each_from(start, [&](IndexEntry entry) {
+                if ((comparison == Compare::less && entry.key >= limit) ||
+                    ((comparison == Compare::less_equal || comparison == Compare::equal) &&
+                     entry.key > limit)) return false;
+                if (comparison == Compare::greater && entry.key == limit) return true;
+                const auto bytes = table.heap->get(entry.record);
+                if (!bytes) throw CorruptionError("Index references a missing row");
+                auto row = decode_row(table.info, *bytes);
+                if (key(row[idx->column]) != entry.key || !matches(row, condition)) {
+                    throw CorruptionError("Index key disagrees with heap");
+                }
+                visitor(entry.record, std::move(row));
+                return true;
+            });
+        } else {
+            table.heap->for_each([&](HeapRecord record) {
+                auto row = decode_row(table.info, record.payload);
+                if (matches(row, condition)) visitor(record.id, std::move(row));
+                return true;
+            });
+        }
+    }
+
+    static void check_constraints(const Table& table, const std::vector<Row>& added,
+                                  const std::map<RecordId, Row>& replacements = {}) {
+        for (std::size_t col = 0; col < table.info.columns.size(); ++col) {
+            if (!table.info.columns[col].unique) continue;
+            std::set<Value> values;
+            const auto collect = [&](const Row& row) {
+                if (!null(row[col]) && !values.insert(row[col]).second) {
+                    throw std::invalid_argument("Unique constraint violated on " + table.info.columns[col].name);
+                }
+            };
+            for (const auto& row : added) collect(row);
+            for (const auto& [id, row] : replacements) collect(row);
+            if (values.empty()) continue;
+            const auto index = std::ranges::find(table.indexes, col, &Index::column);
+            if (index != table.indexes.end()) {
+                for (const auto& value : values) {
+                    for (const auto id : index->tree->find(*key(value))) {
+                        if (!replacements.contains(id)) {
+                            throw std::invalid_argument("Unique constraint violated on " +
+                                                        table.info.columns[col].name);
+                        }
+                    }
+                }
+            } else {
+                visit(table, {}, nullptr, [&](RecordId id, Row row) {
+                    if (!replacements.contains(id) && values.contains(row[col])) {
+                        throw std::invalid_argument("Unique constraint violated on " + table.info.columns[col].name);
+                    }
+                });
+            }
+        }
+    }
+
+    static void index_row(const Table& table, RecordId id, const Row& row, bool insert) {
+        for (const auto& idx : table.indexes) {
+            if (const auto value = key(row[idx.column])) {
+                const bool changed = insert ? idx.tree->insert(*value, id) : idx.tree->erase(*value, id);
+                if (!changed) throw CorruptionError("Index entry disagrees with heap mutation");
+            }
+        }
+    }
+
+    void validate() const {
+        std::set<PageId> anchors;
+        for (const auto& [name, table] : tables) {
+            for (const auto& idx : table.indexes) anchors.insert(idx.tree->anchor());
+        }
+        const auto count = pool->page_count();
+        for (std::uint64_t page = 1; page < count; ++page) {
+            const auto id = static_cast<PageId>(page);
+            const auto guard = pool->read_if_allocated(id);
+            if (!guard || !is_index_page(guard->page().type())) continue;
+            const auto& current = guard->page();
+            const auto anchor = current.type() == PageType::index_anchor
+                ? id : encoding::read<PageId>(current.index_payload(), 4);
+            if (!anchors.contains(anchor)) throw CorruptionError("Uncataloged index page");
+        }
+        for (const auto& [name, table] : tables) {
+            std::vector<std::set<Value>> unique(table.info.columns.size());
+            std::vector<std::size_t> expected(table.indexes.size());
+            visit(table, {}, nullptr, [&](RecordId, const Row& row) {
+                for (std::size_t i = 0; i < row.size(); ++i) {
+                    if (table.info.columns[i].unique && !null(row[i]) && !unique[i].insert(row[i]).second) {
+                        throw CorruptionError("Stored values violate unique constraint");
+                    }
+                }
+                for (std::size_t i = 0; i < expected.size(); ++i) {
+                    if (!null(row[table.indexes[i].column])) ++expected[i];
+                }
+            });
+            for (std::size_t i = 0; i < expected.size(); ++i) {
+                const auto& idx = table.indexes[i];
+                idx.tree->validate();
+                std::size_t actual = 0;
+                idx.tree->for_each([&](IndexEntry entry) {
+                    const auto bytes = table.heap->get(entry.record);
+                    if (!bytes || key(decode_row(table.info, *bytes)[idx.column]) != entry.key) {
+                        throw CorruptionError("Catalog index does not match its table");
+                    }
+                    ++actual;
+                    return true;
+                });
+                if (actual != expected[i]) throw CorruptionError("Catalog index is missing entries");
+            }
+        }
+    }
+
+    std::uint32_t reserve_id() {
+        if (!std::in_range<std::uint32_t>(next_id)) throw std::length_error("Catalog IDs exhausted");
+        return static_cast<std::uint32_t>(next_id++);
+    }
+
+    void add_index(Table& table, std::string name, std::size_t col, std::uint32_t id) {
+        auto tree = BPlusTree::create(pool);
+        visit(table, {}, nullptr, [&](RecordId record, Row row) {
+            if (const auto value = key(row[col]); value && !tree->insert(*value, record)) {
+                throw CorruptionError("Duplicate record in index build");
+            }
+        });
+        const auto& column = table.info.columns[col].name;
+        const auto bytes = encode_record(Row{index_kind, static_cast<std::int64_t>(id), name,
+            static_cast<std::int64_t>(table.info.id), column, static_cast<std::int64_t>(tree->anchor())});
+        const auto row = catalog.insert(bytes);
+        table.indexes.push_back({{id, std::move(name), column}, col, row, std::move(tree)});
+    }
+
+    void retire(RecordId row, std::uint32_t id) {
+        if (!catalog.update(row, encode_record(Row{retired_kind, static_cast<std::int64_t>(id)}))) {
+            throw CorruptionError("Missing catalog row");
+        }
+    }
+
+    void require_open() const {
+        if (poisoned) throw std::logic_error("Database handle unavailable after failed mutation");
+    }
+
+    template<class Operation>
+    decltype(auto) mutate(Operation&& operation) {
+        try {
+            return operation();
+        } catch (...) {
+            poisoned = true;
+            throw;
+        }
+    }
+
+    std::shared_ptr<buffer::BufferPool> pool;
+    HeapFile catalog;
+    std::map<std::string, Table, std::less<>> tables;
+    std::mutex mutex;
+    std::uint64_t next_id = catalog_owner + 1;
+    bool poisoned = false;
+};
+
+Database::Database(const std::filesystem::path& path, std::size_t frames)
+    : impl_(std::make_unique<Impl>(path, frames)) {}
+Database::~Database() = default;
+
+TableId Database::create_table(std::string name, std::vector<Column> columns) {
+    check_name(name);
+    check_columns(columns);
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    if (impl_->tables.contains(name)) throw std::invalid_argument("Table already exists");
+    const auto id = impl_->reserve_id();
+    TableInfo info{id, name, std::move(columns)};
+    auto bytes = table_entry(info);
+    return impl_->mutate([&] {
+        const auto row = impl_->catalog.insert(bytes);
+        const auto inserted = impl_->tables.emplace(std::move(name), Impl::Table{std::move(info), row,
+            std::make_unique<HeapFile>(impl_->pool, id), {}}).first;
+        auto& table = inserted->second;
+        for (std::size_t i = 0; i < table.info.columns.size(); ++i) {
+            const auto& col = table.info.columns[i];
+            if (col.primary && integer_type(col.type)) {
+                impl_->add_index(table, "_primary_" + std::to_string(id), i, impl_->reserve_id());
+            }
+        }
+        return id;
+    });
+}
+
+void Database::drop_table(std::string_view name) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    auto& table = impl_->by_name(name);
+    impl_->mutate([&] {
+        for (const auto& idx : table.indexes) {
+            impl_->retire(idx.catalog_row, idx.info.id);
+            idx.tree->drop();
+        }
+        const auto id = table.info.id;
+        impl_->retire(table.catalog_row, id);
+        impl_->tables.erase(impl_->tables.find(name));
+        for (const auto page : impl_->pool->heap_pages(id)) impl_->pool->deallocate(page);
+    });
+}
+
+TableInfo Database::table(std::string_view name) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    return impl_->by_name(name).info;
+}
+
+std::vector<TableInfo> Database::tables() const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    std::vector<TableInfo> output;
+    for (const auto& [name, table] : impl_->tables) output.push_back(table.info);
+    return output;
+}
+
+std::vector<IndexInfo> Database::indexes(std::string_view name) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    std::vector<IndexInfo> output;
+    for (const auto& idx : impl_->by_name(name).indexes) output.push_back(idx.info);
+    return output;
+}
+
+void Database::create_index(std::string name, std::string_view table_name, std::string_view column) {
+    check_name(name);
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    auto& table = impl_->by_name(table_name);
+    const auto col = column_number(table.info, column);
+    if (name.starts_with("_primary_") || impl_->find_index(name) ||
+        !integer_type(table.info.columns[col].type)) {
+        throw std::invalid_argument("Index name unavailable or column is not an integer type");
+    }
+    const auto id = impl_->reserve_id();
+    impl_->mutate([&] { impl_->add_index(table, std::move(name), col, id); });
+}
+
+void Database::drop_index(std::string_view name) {
+    if (name.starts_with("_primary_")) throw std::invalid_argument("Cannot drop primary-key index");
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    for (auto& [table_name, table] : impl_->tables) {
+        const auto found = std::ranges::find_if(table.indexes, [&](const auto& idx) { return idx.info.name == name; });
+        if (found == table.indexes.end()) continue;
+        return impl_->mutate([&] {
+            impl_->retire(found->catalog_row, found->info.id);
+            found->tree->drop();
+            table.indexes.erase(found);
+        });
+    }
+    throw std::invalid_argument("Unknown index");
+}
+
+RowId Database::insert(std::string_view name, Row row) {
+    return insert(name, std::vector<Row>{std::move(row)}).front();
+}
+
+std::vector<RowId> Database::insert(std::string_view name, std::vector<Row> rows) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    auto& table = impl_->by_name(name);
+    std::vector<Bytes> bytes;
+    for (auto& row : rows) {
+        row = normalize(table.info, std::move(row));
+        bytes.push_back(encode_record(row));
+    }
+    Impl::check_constraints(table, rows);
+    std::vector<RowId> inserted;
+    inserted.reserve(rows.size());
+    return impl_->mutate([&] {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto id = table.heap->insert(bytes[i]);
+            Impl::index_row(table, id, rows[i], true);
+            inserted.push_back({table.info.id, id});
+        }
+        return std::move(inserted);
+    });
+}
+
+std::optional<Row> Database::get(RowId id) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    for (const auto& [name, table] : impl_->tables) {
+        if (table.info.id == id.table) {
+            const auto bytes = table.heap->get(id.record);
+            if (bytes) return decode_row(table.info, *bytes);
+            break;
+        }
+    }
+    return {};
+}
+
+std::size_t Database::update(std::string_view name, std::string_view column, Value value,
+                             const std::optional<Predicate>& predicate,
+                             const std::optional<std::string>& addition_source) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    auto& table = impl_->by_name(name);
+    const auto col = column_number(table.info, column);
+    std::optional<std::size_t> source;
+    if (addition_source) {
+        source = column_number(table.info, *addition_source);
+        const auto& input = table.info.columns[*source];
+        if (!integer_type(input.type) && input.type != Type::real) {
+            throw std::invalid_argument("Addition requires a numeric column");
+        }
+        value = coerce(input, value, true);
+    } else {
+        value = coerce(table.info.columns[col], value);
+    }
+    const auto condition = bind_predicate(table.info, predicate);
+    std::map<RecordId, Row> changes;
+    std::map<RecordId, Row> originals;
+    std::map<RecordId, Bytes> encoded;
+    Impl::visit(table, condition, Impl::choose(table, condition), [&](RecordId id, Row row) {
+        originals.emplace(id, row);
+        row[col] = source ? coerce(table.info.columns[col], add(row[*source], value)) : value;
+        encoded.emplace(id, encode_record(row));
+        changes.emplace(id, std::move(row));
+    });
+    Impl::check_constraints(table, {}, changes);
+    return impl_->mutate([&] {
+        for (const auto& [id, row] : changes) {
+            Impl::index_row(table, id, originals.at(id), false);
+            if (!table.heap->update(id, encoded.at(id))) throw CorruptionError("Missing row during update");
+            Impl::index_row(table, id, row, true);
+        }
+        return changes.size();
+    });
+}
+
+std::size_t Database::erase(std::string_view name, const std::optional<Predicate>& predicate) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    auto& table = impl_->by_name(name);
+    const auto condition = bind_predicate(table.info, predicate);
+    std::vector<std::pair<RecordId, Row>> rows;
+    Impl::visit(table, condition, Impl::choose(table, condition),
+                [&](RecordId id, Row row) { rows.emplace_back(id, std::move(row)); });
+    return impl_->mutate([&] {
+        for (const auto& [id, row] : rows) {
+            Impl::index_row(table, id, row, false);
+            if (!table.heap->erase(id)) throw CorruptionError("Missing row during delete");
+        }
+        return rows.size();
+    });
+}
+
+Plan Database::explain(std::string_view name, const std::optional<Predicate>& predicate,
+                       bool force_scan) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    const auto& table = impl_->by_name(name);
+    const auto condition = bind_predicate(table.info, predicate);
+    const auto* idx = Impl::choose(table, condition, force_scan);
+    const auto access = !idx ? Access::sequential_scan
+        : condition->comparison == Compare::equal ? Access::index_lookup : Access::index_range;
+    return {access, table.info.name,
+            idx ? idx->info.name : std::string{}};
+}
+
+std::vector<Row> Database::select(std::string_view name, const std::vector<std::string>& columns,
+                                  const std::optional<Predicate>& predicate, bool force_scan) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    const auto& table = impl_->by_name(name);
+    std::vector<std::size_t> positions;
+    for (const auto& column : columns) positions.push_back(column_number(table.info, column));
+    const auto condition = bind_predicate(table.info, predicate);
+    std::vector<Row> result;
+    Impl::visit(table, condition, Impl::choose(table, condition, force_scan), [&](RecordId, Row row) {
+        if (positions.empty()) result.push_back(std::move(row));
+        else {
+            Row projection;
+            for (const auto i : positions) projection.push_back(row[i]);
+            result.push_back(std::move(projection));
+        }
+    });
+    return result;
+}
+
+void Database::validate() const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    impl_->validate();
+}
+
+void Database::sync() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    impl_->mutate([&] { impl_->pool->sync(); });
+}
+}  // namespace stratadb::relational

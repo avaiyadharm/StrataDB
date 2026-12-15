@@ -3,10 +3,12 @@ find_package(Threads REQUIRED)
 add_library(stratadb_storage STATIC
     src/b_plus_tree.cpp
     src/buffer_pool.cpp
+    src/database.cpp
     src/disk_manager.cpp
     src/heap_file.cpp
     src/page.cpp
     src/record.cpp
+    src/sql.cpp
 )
 target_include_directories(stratadb_storage PUBLIC include)
 target_link_libraries(stratadb_storage PUBLIC Threads::Threads)

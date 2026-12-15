@@ -57,3 +57,11 @@ Data page types 4, 5, and 6 identify index anchors, leaves, and internal nodes. 
 | 16 | Variable | Ordered array of entries followed by zero padding |
 
 Each leaf entry contains a signed 64-bit key, a 32-bit record page ID, and a 16-bit record slot ID. Each internal entry has the same 14-byte separator followed by the 32-bit right-child ID. A zero next-leaf ID ends the chain. Format version tags describe binary compatibility.
+
+## Relational database files
+
+The relational format keeps 4096-byte pages and the common checksum. Its metadata page has compatibility version 2 at absolute offset 40 and a 32-bit catalog heap owner at offset 48 with value 1. Offsets 52 onward are reserved and zero. Format 1 metadata keeps offsets 48 onward zero. The raw storage API opens format 1. The relational API opens format 2. An explicit migration is required to move data from one API to the other.
+
+Heap pages use the 32-bit field at absolute offset 28 for a persistent owner. Format 1 heap owners are zero. Format 2 heap owners are positive and non-heap pages have a zero owner field. Offsets 20–27 remain reserved for a page LSN. Compaction and relocation retain each heap page's owner.
+
+Catalog rows use the typed record encoding. The leading fields are a 32-bit kind and a 64-bit positive ID. Table rows (kind 1) append a name and repeated six-field column definitions containing name, type, byte length, nullability, primary-key flag, and unique flag. Column type codes 0 through 4 represent INTEGER, BIGINT, DOUBLE, BOOLEAN, and VARCHAR. Index rows (kind 2) append name, table ID, column name, and index anchor page ID. Retired rows (kind 3) retain only the kind and ID. All IDs fit in the unsigned 32-bit range. ID 1 is reserved for the catalog.

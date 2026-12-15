@@ -33,8 +33,11 @@ ssize_t DiskIo::write(int fd, std::span<const std::byte> bytes, off_t offset) {
 
 int DiskIo::sync(int fd) { return ::fsync(fd); }
 
-DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io)
-    : io_(io ? std::move(io) : std::make_shared<DiskIo>()) {
+DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io, FileFormat format)
+    : io_(io ? std::move(io) : std::make_shared<DiskIo>()), format_(format) {
+    if (format_ != FileFormat::storage && format_ != FileFormat::relational) {
+        throw std::invalid_argument("Invalid database format option");
+    }
     constexpr int flags = O_RDWR | O_CLOEXEC | O_NONBLOCK;
     fd_ = ::open(path.c_str(), flags | O_CREAT | O_EXCL, 0600);
     const bool created = fd_ >= 0;
@@ -60,7 +63,7 @@ DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<Disk
             fail_io("stat locked database");
         }
         if (created && status.st_size == 0) {
-            write_image(0, Page::create(0, PageType::metadata).encode());
+            write_image(0, Page::metadata(format_).encode());
             page_count_ = 1;
             sync();
             return;
@@ -74,10 +77,18 @@ DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<Disk
         if (page_count_ - 1 > std::numeric_limits<PageId>::max()) {
             throw CorruptionError("Database exceeds page ID capacity");
         }
-        for (std::uint64_t index = 0; index < page_count_; ++index) {
+        if (read(0).file_format() != format_) {
+            throw std::invalid_argument("Database format mismatch. Use the matching storage API");
+        }
+        for (std::uint64_t index = 1; index < page_count_; ++index) {
             const auto id = static_cast<PageId>(index);
-            if (read(id).type() == PageType::free) {
-                free_pages_.insert(id);
+            const auto page = read(id);
+            if (page.type() == PageType::free) free_pages_.insert(id);
+            if (page.type() == PageType::heap) {
+                if ((page.heap_owner() == 0) != (format_ == FileFormat::storage)) {
+                    throw CorruptionError("Heap owner incompatible with file format");
+                }
+                heap_directory_[page.heap_owner()].insert(id);
             }
         }
     } catch (...) {
@@ -163,24 +174,43 @@ Page DiskManager::read(PageId id) const {
     return bind(Page::decode(read_image(id), id));
 }
 
-Page DiskManager::allocate(PageType type) {
-    if (type != PageType::heap && !is_index_page(type)) {
-        throw std::invalid_argument("Invalid allocation page type");
+std::vector<PageId> DiskManager::heap_pages(HeapOwner owner) const {
+    const auto found = heap_directory_.find(owner);
+    if (found == heap_directory_.end()) return {};
+    return {found->second.begin(), found->second.end()};
+}
+
+std::vector<HeapOwner> DiskManager::heap_owners() const {
+    std::vector<HeapOwner> result;
+    for (const auto& [owner, pages] : heap_directory_) {
+        if (!pages.empty()) result.push_back(owner);
+    }
+    return result;
+}
+
+Page DiskManager::allocate(PageType type, HeapOwner owner) {
+    if ((!is_index_page(type) && type != PageType::heap) ||
+        (type != PageType::heap && owner != 0) ||
+        (type == PageType::heap && (owner == 0) != (format_ == FileFormat::storage))) {
+        throw std::invalid_argument("Invalid page type or heap owner");
     }
     require_writable();
-    if (!free_pages_.empty()) {
-        const auto id = *free_pages_.begin();
-        auto page = Page::create(id, type);
-        write_image(id, page.encode());
-        free_pages_.erase(id);
-        return bind(std::move(page));
-    }
-    if (page_count_ > std::numeric_limits<PageId>::max()) {
+    const bool reused = !free_pages_.empty();
+    if (!reused && page_count_ > std::numeric_limits<PageId>::max()) {
         throw std::length_error("Database is out of page IDs");
     }
-    auto page = Page::create(static_cast<PageId>(page_count_), type);
-    write_image(page.id(), page.encode());
-    ++page_count_;
+    const auto id = reused ? *free_pages_.begin() : static_cast<PageId>(page_count_);
+    auto page = Page::create(id, type, owner);
+    auto* directory = type == PageType::heap ? &heap_directory_[owner] : nullptr;
+    if (directory) directory->insert(id);
+    try {
+        write_image(id, page.encode());
+    } catch (...) {
+        if (directory) directory->erase(id);
+        throw;
+    }
+    if (reused) free_pages_.erase(id);
+    else ++page_count_;
     return bind(std::move(page));
 }
 
@@ -201,6 +231,7 @@ void DiskManager::deallocate(PageId id) {
     if (id == 0 || free_pages_.contains(id)) {
         throw std::invalid_argument("Cannot deallocate metadata or an already free page");
     }
+    const auto previous = read(id);
     auto& allocation = generations_[id];
     if (allocation == std::numeric_limits<std::uint64_t>::max()) {
         throw std::length_error("Page allocation generation exhausted");
@@ -210,6 +241,7 @@ void DiskManager::deallocate(PageId id) {
     try {
         write_image(id, page.encode());
         ++allocation;
+        if (previous.type() == PageType::heap) heap_directory_.at(previous.heap_owner()).erase(id);
     } catch (...) {
         free_pages_.erase(entry);
         throw;

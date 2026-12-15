@@ -477,6 +477,31 @@ void BPlusTree::validate(const std::function<bool(RecordId)>& record_exists) con
     }
 }
 
+void BPlusTree::for_each(const std::function<bool(IndexEntry)>& visit) const {
+    for_each_from(std::numeric_limits<std::int64_t>::min(), visit);
+}
+
+void BPlusTree::for_each_from(std::int64_t key, const std::function<bool(IndexEntry)>& visit) const {
+    std::lock_guard lock(mutex_);
+    require_operable();
+    visit_from({key, {}}, visit);
+}
+
+void BPlusTree::drop() {
+    validate();
+    std::lock_guard lock(mutex_);
+    require_operable();
+    std::vector<PageId> ids{root_};
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto node = read_node(ids[i]);
+        ids.insert(ids.end(), node.children.begin(), node.children.end());
+    }
+    failed_ = true;
+    for (const auto id : ids) pages_->deallocate(id);
+    pages_->deallocate(anchor_);
+    lease_.reset();
+}
+
 void BPlusTree::sync() {
     std::lock_guard lock(mutex_);
     require_operable();

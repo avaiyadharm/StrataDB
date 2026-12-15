@@ -29,12 +29,17 @@ demo_dir=$(mktemp -d)
 
 The first two commands print the assigned record IDs. The last command lists those IDs and names from disk. To embed the library, link the `stratadb_storage` target and use `stratadb::storage::HeapFile`.
 
+## Embedded SQL
+
+Use `./build/stratadb_sql school.sdb` with SQL on standard input. The relational format supports multiple tables, persistent schemas, and automatically discovered indexes. See the [SQL examples and supported syntax](docs/SQL_GRAMMAR.md) and the [relational design](docs/RELATIONAL_DESIGN.md).
+
 ## Scope
 
-StrataDB supports one heap and multiple persistent integer indexes per file. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Its recovery guarantees cover normal reopen and process exit after synchronization. The roadmap covers crash-atomic operations, transaction recovery, SQL, networking, and replication.
+Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. The persistence boundary is explicit synchronization followed by normal reopen. Crash-atomic operations, transaction recovery, networking, and replication remain on the roadmap.
 
 - [Architecture and roadmap](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)
 - [Binary page and record format](docs/PAGE_FORMAT.md)
 - [Buffer pool and B+ Tree](docs/BUFFER_AND_INDEX.md)
 - [Storage benchmarks](docs/BENCHMARKS.md)
+- [Relational engineering report](docs/RELATIONAL_REPORT.md)

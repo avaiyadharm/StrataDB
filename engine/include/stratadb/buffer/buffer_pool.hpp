@@ -88,7 +88,8 @@ class BufferPool {
 public:
     explicit BufferPool(const std::filesystem::path& path, std::size_t capacity,
                         ReplacementPolicy policy = ReplacementPolicy::lru,
-                        std::shared_ptr<storage::DiskIo> io = {});
+                        std::shared_ptr<storage::DiskIo> io = {},
+                        storage::FileFormat format = storage::FileFormat::storage);
     BufferPool(const BufferPool&) = delete;
     BufferPool& operator=(const BufferPool&) = delete;
 
@@ -96,7 +97,10 @@ public:
     ReadPageGuard read(storage::PageId id);
     std::optional<ReadPageGuard> read_if_allocated(storage::PageId id);
     WritePageGuard write(storage::PageId id);
-    WritePageGuard allocate(storage::PageType type = storage::PageType::heap);
+    WritePageGuard allocate(storage::PageType type = storage::PageType::heap, storage::HeapOwner owner = 0);
+    std::vector<storage::PageId> heap_pages(storage::HeapOwner owner) const;
+    std::vector<storage::HeapOwner> heap_owners() const;
+    storage::FileFormat format() const noexcept;
     void deallocate(storage::PageId id);
     void flush(storage::PageId id);
     void flush_all();
@@ -106,7 +110,7 @@ public:
     BufferStats stats() const;
 
     // A logical owner is exclusive for the lifetime of its lease.
-    std::shared_ptr<const void> claim_heap();
+    std::shared_ptr<const void> claim_heap(storage::HeapOwner owner = 0);
     std::shared_ptr<const void> claim_index(storage::PageId anchor);
 
 private:

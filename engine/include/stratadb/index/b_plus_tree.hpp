@@ -34,6 +34,9 @@ public:
     std::vector<IndexEntry> range(std::int64_t lower, std::int64_t upper) const;
     // The optional predicate independently verifies record references against the owning heap.
     void validate(const std::function<bool(storage::RecordId)>& record_exists = {}) const;
+    void for_each(const std::function<bool(IndexEntry)>& visit) const;
+    void for_each_from(std::int64_t key, const std::function<bool(IndexEntry)>& visit) const;
+    void drop();
     void sync();
 
 private:

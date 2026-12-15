@@ -1,0 +1,93 @@
+#pragma once
+
+#include "stratadb/storage/record.hpp"
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+namespace stratadb::relational {
+
+using TableId = storage::HeapOwner;
+using Value = storage::Field;
+using Row = std::vector<Value>;
+
+enum class Type { integer, bigint, real, boolean, varchar };
+
+struct Column {
+    std::string name;
+    Type type;
+    std::uint32_t length = 0;
+    bool nullable = true;
+    bool primary = false;
+    bool unique = false;
+};
+
+struct TableInfo {
+    TableId id;
+    std::string name;
+    std::vector<Column> columns;
+};
+
+struct IndexInfo {
+    std::uint32_t id;
+    std::string name;
+    std::string column;
+};
+
+struct RowId {
+    TableId table;
+    storage::RecordId record;
+    auto operator<=>(const RowId&) const = default;
+};
+
+enum class Compare { equal, unequal, less, less_equal, greater, greater_equal, is_null, is_not_null };
+struct Predicate {
+    std::string column;
+    Compare comparison;
+    Value value{};
+};
+
+enum class Access { sequential_scan, index_lookup, index_range };
+struct Plan {
+    Access access;
+    std::string table;
+    std::string index;
+};
+
+class Database {
+public:
+    explicit Database(const std::filesystem::path& path, std::size_t frames = 64);
+    ~Database();
+    Database(const Database&) = delete;
+    Database& operator=(const Database&) = delete;
+
+    TableId create_table(std::string name, std::vector<Column> columns);
+    void drop_table(std::string_view table);
+    TableInfo table(std::string_view name) const;
+    std::vector<TableInfo> tables() const;
+    std::vector<IndexInfo> indexes(std::string_view table) const;
+    void create_index(std::string name, std::string_view table, std::string_view column);
+    void drop_index(std::string_view name);
+
+    RowId insert(std::string_view table, Row row);
+    std::vector<RowId> insert(std::string_view table, std::vector<Row> rows);
+    std::optional<Row> get(RowId id) const;
+    std::size_t update(std::string_view table, std::string_view column, Value value,
+                       const std::optional<Predicate>& predicate = {},
+                       const std::optional<std::string>& addition_source = {});
+    std::size_t erase(std::string_view table, const std::optional<Predicate>& predicate = {});
+    Plan explain(std::string_view table, const std::optional<Predicate>& predicate = {},
+                 bool force_scan = false) const;
+    std::vector<Row> select(std::string_view table, const std::vector<std::string>& columns = {},
+                            const std::optional<Predicate>& predicate = {}, bool force_scan = false) const;
+    void validate() const;
+    void sync();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace stratadb::relational

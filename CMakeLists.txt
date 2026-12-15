@@ -33,3 +33,7 @@ if(STRATADB_BUILD_BENCHMARKS)
     target_link_libraries(storage_bench PRIVATE stratadb_storage)
     stratadb_compiler_options(storage_bench)
 endif()
+
+add_executable(stratadb_sql examples/sql_shell.cpp)
+target_link_libraries(stratadb_sql PRIVATE stratadb_storage)
+stratadb_compiler_options(stratadb_sql)

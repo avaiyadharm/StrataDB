@@ -28,3 +28,16 @@ else()
         add_test(NAME storage.${test} COMMAND stratadb_storage_tests ${test})
     endforeach()
 endif()
+
+add_executable(stratadb_relational_tests relational_tests.cpp)
+target_link_libraries(stratadb_relational_tests PRIVATE stratadb_storage)
+stratadb_compiler_options(stratadb_relational_tests)
+foreach(test persistence page_reuse constraints sql compatibility corruption)
+    add_test(NAME relational.${test} COMMAND stratadb_relational_tests ${test})
+endforeach()
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME relational.sql_differential
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/sql_differential.py" $<TARGET_FILE:stratadb_sql>)
+endif()

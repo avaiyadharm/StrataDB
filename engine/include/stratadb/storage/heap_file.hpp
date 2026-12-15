@@ -23,7 +23,7 @@ struct HeapRecord {
 class HeapFile {
 public:
     explicit HeapFile(const std::filesystem::path& path, std::shared_ptr<DiskIo> io = {});
-    explicit HeapFile(std::shared_ptr<buffer::BufferPool> pages);
+    explicit HeapFile(std::shared_ptr<buffer::BufferPool> pages, HeapOwner owner = 0);
     HeapFile(const HeapFile&) = delete;
     HeapFile& operator=(const HeapFile&) = delete;
 
@@ -44,6 +44,7 @@ private:
     Page read_page(PageId id) const;
 
     std::shared_ptr<buffer::BufferPool> pages_;
+    HeapOwner owner_;
     std::shared_ptr<const void> lease_;
     std::map<PageId, std::size_t> free_space_;
 };

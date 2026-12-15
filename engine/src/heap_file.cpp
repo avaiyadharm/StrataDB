@@ -28,18 +28,17 @@ HeapFile::HeapFile(const std::filesystem::path& path, std::shared_ptr<DiskIo> io
     : HeapFile(std::make_shared<buffer::BufferPool>(
           path, 64, buffer::ReplacementPolicy::lru, std::move(io))) {}
 
-HeapFile::HeapFile(std::shared_ptr<buffer::BufferPool> pages) : pages_(std::move(pages)) {
-    if (!pages_) throw std::invalid_argument("Heap requires a buffer pool");
-    lease_ = pages_->claim_heap();
+HeapFile::HeapFile(std::shared_ptr<buffer::BufferPool> pages, HeapOwner owner)
+    : pages_(std::move(pages)), owner_(owner) {
+    if (!pages_ || (owner == 0) != (pages_->format() == FileFormat::storage)) {
+        throw std::invalid_argument("Heap owner incompatible with the buffer pool");
+    }
+    lease_ = pages_->claim_heap(owner_);
     std::set<RecordId> internal_slots;
     std::set<RecordId> forwarding_targets;
-    const auto count = pages_->page_count();
-    for (std::uint64_t index = 1; index < count; ++index) {
-        const auto guard = pages_->read_if_allocated(static_cast<PageId>(index));
-        if (!guard || guard->page().type() != PageType::heap) {
-            continue;
-        }
-        const auto& page = guard->page();
+    for (const auto id : pages_->heap_pages(owner_)) {
+        const auto guard = pages_->read(id);
+        const auto& page = guard.page();
         free_space_.emplace(page.id(), page.free_space());
         for (SlotId slot = 0; slot < page.count(); ++slot) {
             if (page.state(slot) == SlotState::internal) {
@@ -71,7 +70,7 @@ RecordId HeapFile::append(std::span<const std::byte> payload, SlotState state, P
         return {page.id(), slot};
     }
 
-    auto page = pages_->allocate().page();
+    auto page = pages_->allocate(PageType::heap, owner_).page();
     free_space_.emplace(page.id(), page.free_space());
     const auto slot = page.insert(payload, state);
     persist(page);
@@ -185,7 +184,12 @@ std::vector<HeapRecord> HeapFile::scan() const {
 }
 
 Page HeapFile::read_page(PageId id) const {
-    return pages_->read(id).page();
+    const auto guard = pages_->read(id);
+    const auto& page = guard.page();
+    if (page.type() != PageType::heap || page.heap_owner() != owner_) {
+        throw CorruptionError("Heap page has a different owner");
+    }
+    return page;
 }
 
 void HeapFile::sync() const { pages_->sync(); }

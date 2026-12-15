@@ -1,0 +1,36 @@
+# Embedded SQL
+
+Run the shell against a fresh path. It accepts semicolon-separated statements across lines and also accepts a final statement without a semicolon. Output is tab-separated, with escaped tab, newline, carriage return, and backslash characters in text fields.
+
+```sh
+./build/stratadb_sql school.sdb <<'SQL'
+CREATE TABLE students (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    cgpa DOUBLE
+);
+INSERT INTO students VALUES (1, 'Alice', 8.5), (2, 'Bob', 9.1);
+EXPLAIN SELECT name FROM students WHERE id = 1;
+SELECT name, cgpa FROM students WHERE cgpa > 8.0;
+UPDATE students SET cgpa = cgpa + 0.5 WHERE id = 1;
+SELECT * FROM students WHERE id = 1;
+SQL
+```
+
+## Supported statements
+
+| Statement | Scope |
+| --- | --- |
+| `CREATE TABLE`, `DROP TABLE` | Named columns, inline `PRIMARY KEY`, `NOT NULL`, and `UNIQUE` |
+| `CREATE INDEX`, `DROP INDEX` | Single `INTEGER` or `BIGINT` column |
+| `INSERT INTO ... VALUES` | One or more rows, optional column list, omitted columns receive NULL |
+| `SELECT ... FROM ...` | Column list or `*`, one optional `WHERE` |
+| `UPDATE ... SET` | One target column with a literal or numeric column plus literal, optional `WHERE` |
+| `DELETE FROM` | One table, optional `WHERE` |
+| `EXPLAIN SELECT` | Returns `sequential_scan`, `index_lookup`, or `index_range`, plus the table and index names |
+| `SHOW TABLES`, `SHOW INDEXES FROM`, `DESCRIBE` | Persistent catalog metadata |
+| `SYNC` | Flush and synchronize the shared database file |
+
+`WHERE` supports a column compared to a literal with `=`, `<>`, `!=`, `<`, `<=`, `>`, or `>=`, as well as `IS NULL` and `IS NOT NULL`. Ordinary comparisons against NULL exclude the row. Integers are signed. Floating-point values must be finite. Identifiers are unquoted and case-insensitive in SQL. Strings use single quotes and double an embedded single quote. SQL statements are limited to 1 MiB.
+
+Joins, aliases, comments, composite keys, defaults, aggregates, ordering, general expressions, and transactions remain unsupported. Row order is unspecified. Syntax errors include a byte offset. Schema and constraint errors identify the incompatible name or column. The Python differential test uses SQLite as an independent oracle for the shared SQL subset. The shell executes against StrataDB's own database file.

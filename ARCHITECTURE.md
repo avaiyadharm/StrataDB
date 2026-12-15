@@ -7,14 +7,16 @@ StrataDB is a C++20 relational database project. The storage layer exposes a pub
 | Record codec | Encodes and decodes typed records with explicit tags and byte ordering. Owns no disk resources. |
 | Disk manager | Owns an exclusively locked POSIX file descriptor. Assigns page IDs, validates checksums and page types, and performs complete positional I/O. |
 | Slotted page | Owns a 4096-byte image. Maintains the slot directory and compacts payload bytes while keeping slot IDs stable. |
-| Heap file | Owns the disk manager. Maintains an in-memory free-space directory reconstructed at open and resolves record IDs, including relocated records. |
+| Heap file | Uses the shared buffer pool. Maintains an in-memory free-space directory reconstructed at open and resolves record IDs, including relocated records. |
 | Buffer pool | Shares pinned frames and page latches between the heap and indexes. Uses LRU or CLOCK and writes dirty pages through the disk manager. |
 | B+ Tree | Persists integer-key entries in typed pages. Stores the root in an anchor and links leaves for ordered traversal. |
 | Future relational and distributed layers | Will build on the single-node engine as defined in the roadmap. |
 
 The storage engine uses fixed 4096-byte pages and explicit synchronization. Heap mutations write through the pool, while index pages can remain dirty until eviction or a flush. Full-page checksums detect invalid data on read. Recovery of damaged pages requires a valid copy. Heap updates that outgrow their page leave an address in the original slot and move bytes into an internal slot on another page. The heap validates the address graph on open. Operations touching multiple pages have no crash-atomicity guarantee. A file that reports an I/O error during mutation should be closed and inspected before further writes.
 
-A pool supports one heap owner and multiple index anchors per file. Each heap serializes access through its owning caller, while each index serializes operations internally. Callers synchronize before relying on persistence. An exclusive advisory lock prevents a second cooperating process from opening the same file. The operating system releases the lock when the file descriptor closes. Raw disk pages can be freed and reused by the disk manager. The heap retains its pages and does not reuse slot IDs, so a deleted record ID cannot refer to a later insertion.
+A raw storage pool supports one legacy heap owner and multiple index anchors. A relational file supports the catalog and multiple table heaps through one pool. Each heap serializes access through its owning caller, while each index serializes operations internally. Callers synchronize before relying on persistence. An exclusive advisory lock prevents a second cooperating process from opening the same file. The operating system releases the lock when the file descriptor closes. Raw disk pages can be freed and reused by the disk manager. The heap retains its pages and does not reuse slot IDs, so a deleted record ID cannot refer to a later insertion.
+
+See [embedded relational design](docs/RELATIONAL_DESIGN.md) and the [SQL subset](docs/SQL_GRAMMAR.md).
 
 ## Roadmap
 

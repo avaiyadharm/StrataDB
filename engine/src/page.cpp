@@ -62,8 +62,8 @@ void write_slot(PageImage& image, SlotId slot, SlotState state, std::uint16_t en
 
 }  // namespace
 
-Page Page::create(PageId id, PageType type) {
-    if ((id == 0) != (type == PageType::metadata) ||
+Page Page::create(PageId id, PageType type, HeapOwner owner) {
+    if ((owner && type != PageType::heap) || (id == 0) != (type == PageType::metadata) ||
         (type != PageType::metadata && type != PageType::heap && type != PageType::free &&
          !is_index_page(type))) {
         throw std::invalid_argument("Invalid page type or ID");
@@ -73,12 +73,27 @@ Page Page::create(PageId id, PageType type) {
     write(image, 4, id);
     write(image, 8, static_cast<std::uint16_t>(type));
     write(image, 12, static_cast<std::uint16_t>(page_size));
+    write(image, 28, owner);
     if (type == PageType::metadata) {
         std::ranges::copy(std::as_bytes(std::span(file_magic)), std::span(image).subspan(32).begin());
         write(image, 40, std::uint32_t{1});
         write(image, 44, static_cast<std::uint32_t>(page_size));
     }
     return Page(image);
+}
+
+Page Page::metadata(FileFormat format) {
+    auto page = create(0, PageType::metadata);
+    write(page.image_, 40, static_cast<std::uint32_t>(format));
+    if (format == FileFormat::relational) write(page.image_, 48, catalog_owner);
+    return page;
+}
+
+HeapOwner Page::heap_owner() const { return read<HeapOwner>(image_, 28); }
+
+FileFormat Page::file_format() const {
+    if (type() != PageType::metadata) throw std::logic_error("Expected database metadata");
+    return static_cast<FileFormat>(read<std::uint32_t>(image_, 40));
 }
 
 Page Page::decode(PageImage image, PageId expected_id) {
@@ -191,7 +206,7 @@ void Page::redirect(SlotId slot, RecordId address) {
 
 void Page::rewrite(SlotId slot, SlotState slot_state, std::span<const std::byte> payload,
                    RecordId address) {
-    auto next = create(id(), PageType::heap).image_;
+    auto next = create(id(), PageType::heap, heap_owner()).image_;
     write(next, 10, static_cast<std::uint16_t>(count()));
     for (SlotId current = 0; current < count(); ++current) {
         const auto current_state = current == slot ? slot_state : state(current);
@@ -209,17 +224,20 @@ void Page::rewrite(SlotId slot, SlotState slot_state, std::span<const std::byte>
 void Page::validate() const {
     const auto bytes = std::span(image_);
     const auto start = read<std::uint16_t>(bytes, 12);
-    if (!all_zero(bytes.subspan(14, 2)) || !all_zero(bytes.subspan(20, 12)) ||
+    if (!all_zero(bytes.subspan(14, 2)) || !all_zero(bytes.subspan(20, 8)) ||
+        (type() != PageType::heap && heap_owner() != 0) ||
         entry_offset(count()) > start || start > page_size) {
         throw CorruptionError("Invalid page header");
     }
     if (id() == 0) {
         if (type() != PageType::metadata || count() != 0 || start != page_size ||
-            !has_magic(bytes.subspan(32), file_magic) || read<std::uint32_t>(bytes, 40) != 1 ||
-            read<std::uint32_t>(bytes, 44) != page_size || !all_zero(bytes.subspan(48))) {
-            throw CorruptionError("Invalid or unsupported database metadata");
+            !has_magic(bytes.subspan(32), file_magic) || read<std::uint32_t>(bytes, 44) != page_size) {
+            throw CorruptionError("Invalid database metadata");
         }
-        return;
+        if ((file_format() == FileFormat::storage && all_zero(bytes.subspan(48))) ||
+            (file_format() == FileFormat::relational && read<HeapOwner>(bytes, 48) == catalog_owner &&
+             all_zero(bytes.subspan(52)))) return;
+        throw CorruptionError("Invalid or unsupported database format");
     }
     if (type() == PageType::free) {
         if (count() != 0 || start != page_size || !all_zero(bytes.subspan(page_header_size))) {

@@ -23,8 +23,8 @@ struct Frame {
 
 struct BufferState {
     BufferState(const std::filesystem::path& path, std::size_t capacity,
-                ReplacementPolicy replacement, std::shared_ptr<DiskIo> io)
-        : disk(path, std::move(io)), frames(capacity), positions(capacity), policy(replacement) {
+                ReplacementPolicy replacement, std::shared_ptr<DiskIo> io, FileFormat format)
+        : disk(path, std::move(io), format), frames(capacity), positions(capacity), policy(replacement) {
         free_frames.reserve(capacity);
         for (std::size_t i = 0; i < capacity; ++i) {
             positions[i] = order.insert(order.end(), i);
@@ -95,7 +95,7 @@ struct BufferState {
     ReplacementPolicy policy;
     std::size_t hand = 0;
     BufferStats stats;
-    std::weak_ptr<const void> heap_owner;
+    std::map<HeapOwner, std::weak_ptr<const void>> heap_owners;
     std::map<PageId, std::weak_ptr<const void>> index_owners;
     std::mutex mutex;
 };
@@ -196,9 +196,9 @@ void WritePageGuard::overwrite(const Page& replacement) {
 }
 
 BufferPool::BufferPool(const std::filesystem::path& path, std::size_t capacity,
-                       ReplacementPolicy policy, std::shared_ptr<DiskIo> io) {
+                       ReplacementPolicy policy, std::shared_ptr<DiskIo> io, FileFormat format) {
     if (capacity == 0) throw std::invalid_argument("Buffer capacity must be positive");
-    state_ = std::make_shared<detail::BufferState>(path, capacity, policy, std::move(io));
+    state_ = std::make_shared<detail::BufferState>(path, capacity, policy, std::move(io), format);
 }
 
 BasicPageGuard BufferPool::pin_if_allocated(PageId id) {
@@ -236,7 +236,7 @@ std::optional<ReadPageGuard> BufferPool::read_if_allocated(PageId id) {
 }
 WritePageGuard BufferPool::write(PageId id) { return WritePageGuard(pin(id)); }
 
-WritePageGuard BufferPool::allocate(PageType type) {
+WritePageGuard BufferPool::allocate(PageType type, HeapOwner owner) {
     auto& state = *state_;
     BasicPageGuard pin;
     {
@@ -246,7 +246,7 @@ WritePageGuard BufferPool::allocate(PageType type) {
         // Preallocate the directory node before modifying the file.
         std::map<PageId, std::size_t> entry{{0, frame}};
         auto node = entry.extract(entry.begin());
-        auto page = state.disk.allocate(type);
+        auto page = state.disk.allocate(type, owner);
         ++state.stats.disk_writes;
         node.key() = page.id();
         state.resident.insert(std::move(node));
@@ -311,6 +311,18 @@ PageType BufferPool::page_type(PageId id) const {
     return page.type();
 }
 
+std::vector<PageId> BufferPool::heap_pages(HeapOwner owner) const {
+    std::lock_guard lock(state_->mutex);
+    return state_->disk.heap_pages(owner);
+}
+
+std::vector<HeapOwner> BufferPool::heap_owners() const {
+    std::lock_guard lock(state_->mutex);
+    return state_->disk.heap_owners();
+}
+
+FileFormat BufferPool::format() const noexcept { return state_->disk.format(); }
+
 BufferStats BufferPool::stats() const {
     std::lock_guard lock(state_->mutex);
     return state_->stats;
@@ -325,9 +337,9 @@ std::shared_ptr<const void> claim(std::weak_ptr<const void>& owner) {
 }
 }  // namespace
 
-std::shared_ptr<const void> BufferPool::claim_heap() {
+std::shared_ptr<const void> BufferPool::claim_heap(HeapOwner owner) {
     std::lock_guard lock(state_->mutex);
-    return claim(state_->heap_owner);
+    return claim(state_->heap_owners[owner]);
 }
 
 std::shared_ptr<const void> BufferPool::claim_index(PageId anchor) {

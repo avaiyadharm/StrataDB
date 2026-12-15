@@ -52,12 +52,15 @@ struct Predicate {
     Value value{};
 };
 
-enum class Access { sequential_scan, index_lookup, index_range };
+enum class Access { sequential_scan, index_lookup, index_range, nested_loop_join, hash_join };
 struct Plan {
     Access access;
     std::string table;
     std::string index;
 };
+
+class Session;
+class SessionScheduler;
 
 class Database {
 public:
@@ -67,6 +70,9 @@ public:
     void commit();
     void rollback();
     void statement(const std::function<void()>& operation);
+    void read_statement(const std::function<void()>& operation) const;
+    void abort_statement();
+    std::size_t waiting_sessions() const;
     ~Database();
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
@@ -91,12 +97,22 @@ public:
                  bool force_scan = false) const;
     std::vector<Row> select(std::string_view table, const std::vector<std::string>& columns = {},
                             const std::optional<Predicate>& predicate = {}, bool force_scan = false) const;
+    void scan(const std::string& table, const std::optional<Predicate>& predicate, bool force_scan,
+              const std::function<bool(Row)>& visitor) const;
     void validate() const;
     void sync();
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    friend class Session;
+    Database(std::shared_ptr<Impl> impl, std::shared_ptr<const void> identity);
+    const std::shared_ptr<const void>& identity() const;
+    SessionScheduler& scheduler();
+    void open_read_transaction();
+    void close_read_transaction();
+    bool owns_write_transaction() const;
+    std::shared_ptr<Impl> impl_;
+    std::shared_ptr<const void> session_id_;
 };
 
 }  // namespace stratadb::relational

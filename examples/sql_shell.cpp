@@ -1,4 +1,4 @@
-#include "stratadb/relational/sql.hpp"
+#include "stratadb/relational/session.hpp"
 
 #include <cstdlib>
 #include <iomanip>
@@ -32,7 +32,9 @@ void print(const SqlResult& result) {
     if (result.plan) {
         const auto access = result.plan->access;
         const char* label = access == Access::index_lookup ? "index_lookup"
-                            : access == Access::index_range ? "index_range" : "sequential_scan";
+                            : access == Access::index_range ? "index_range"
+                            : access == Access::nested_loop_join ? "nested_loop_join"
+                            : access == Access::hash_join ? "hash_join" : "sequential_scan";
         std::cout << label << '\t' << result.plan->table << '\t' << result.plan->index << '\n';
         return;
     }
@@ -55,13 +57,14 @@ void print(const SqlResult& result) {
 }
 
 bool run(Database& db) {
+    Session session(db);
     std::string statement;
     bool quoted = false;
     bool success = true;
     const auto execute = [&] {
         if (statement.find_first_not_of(" \t\n\r;") != std::string::npos) {
             try {
-                print(execute_sql(db, statement));
+                print(session.execute(statement));
             } catch (const SqlError& error) {
                 std::cerr << "SQL byte " << error.offset() << " " << error.what() << '\n';
                 success = false;
@@ -81,6 +84,11 @@ bool run(Database& db) {
     }
     if (!std::cin.eof()) throw std::runtime_error("Could not read SQL input");
     execute();
+    if (session.state() != SessionTransaction::idle) {
+        session.close();
+        throw std::logic_error("Input ended with an open transaction");
+    }
+    session.close();
     db.sync();
     return success;
 }

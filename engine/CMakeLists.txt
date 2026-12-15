@@ -10,6 +10,9 @@ add_library(stratadb_storage STATIC
     src/record.cpp
     src/redo_log.cpp
     src/sql.cpp
+    src/sql_expression.cpp
+    src/sql_group.cpp
+    src/session.cpp
 )
 target_include_directories(stratadb_storage PUBLIC include)
 target_link_libraries(stratadb_storage PUBLIC Threads::Threads)

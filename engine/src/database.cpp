@@ -4,6 +4,8 @@
 #include "stratadb/storage/heap_file.hpp"
 
 #include "encoding.hpp"
+#include "catalog_mutex.hpp"
+#include "session_scheduler.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -292,8 +294,8 @@ struct Database::Impl {
     }
 
     template<class Visitor>
-    static void visit(const Table& table, const std::optional<Bound>& condition,
-                      const Index* idx, Visitor&& visitor) {
+    static void visit_while(const Table& table, const std::optional<Bound>& condition,
+                            const Index* idx, Visitor&& visitor) {
         if (idx) {
             const auto limit = *key(condition->value);
             const auto comparison = condition->comparison;
@@ -310,16 +312,23 @@ struct Database::Impl {
                 if (key(row[idx->column]) != entry.key || !matches(row, condition)) {
                     throw CorruptionError("Index key disagrees with heap");
                 }
-                visitor(entry.record, std::move(row));
-                return true;
+                return visitor(entry.record, std::move(row));
             });
         } else {
             table.heap->for_each([&](HeapRecord record) {
                 auto row = decode_row(table.info, record.payload);
-                if (matches(row, condition)) visitor(record.id, std::move(row));
-                return true;
+                return !matches(row, condition) || visitor(record.id, std::move(row));
             });
         }
+    }
+
+    template<class Visitor>
+    static void visit(const Table& table, const std::optional<Bound>& condition,
+                      const Index* idx, Visitor&& visitor) {
+        visit_while(table, condition, idx, [&](RecordId id, Row row) {
+            visitor(id, std::move(row));
+            return true;
+        });
     }
 
     static void check_constraints(const Table& table, const std::vector<Row>& added,
@@ -439,23 +448,23 @@ struct Database::Impl {
         return identity;
     }
 
-    void require_open() const {
+    void require_open(const std::shared_ptr<const void>& caller) const {
         if (poisoned) throw std::logic_error("Database must be reopened after a commit or recovery failure");
-        if (owner && owner != thread_owner()) {
-            throw std::logic_error("Database transaction is owned by another thread");
+        if (owner && owner != caller) {
+            throw std::logic_error("Database transaction is owned by another caller");
         }
     }
 
-    void begin() {
-        require_open();
+    void begin(const std::shared_ptr<const void>& caller) {
+        require_open(caller);
+        if (read_transactions != 0) throw std::logic_error("Database has active read transactions");
         if (owner) throw std::logic_error("Transaction already active");
-        const auto& identity = thread_owner();
         pool->begin();
-        owner = identity;
+        owner = caller;
     }
 
-    void commit() {
-        require_open();
+    void commit(const std::shared_ptr<const void>& caller) {
+        require_open(caller);
         if (!owner) throw std::logic_error("No active transaction");
         try {
             pool->commit();
@@ -466,8 +475,8 @@ struct Database::Impl {
         }
     }
 
-    void rollback() {
-        require_open();
+    void rollback(const std::shared_ptr<const void>& caller) {
+        require_open(caller);
         if (!owner) throw std::logic_error("No active transaction");
         try {
             tables.clear();
@@ -482,20 +491,20 @@ struct Database::Impl {
     }
 
     template<class Operation>
-    auto mutate(Operation&& operation) {
+    auto mutate(const std::shared_ptr<const void>& caller, Operation&& operation) {
         const bool automatic = !owner;
-        if (automatic) begin();
+        if (automatic) begin(caller);
         try {
             if constexpr (std::is_void_v<std::invoke_result_t<Operation>>) {
                 operation();
-                if (automatic) commit();
+                if (automatic) commit(caller);
             } else {
                 auto result = operation();
-                if (automatic) commit();
+                if (automatic) commit(caller);
                 return result;
             }
         } catch (...) {
-            if (owner && !poisoned) rollback();
+            if (owner && !poisoned) rollback(caller);
             throw;
         }
     }
@@ -503,47 +512,88 @@ struct Database::Impl {
     std::shared_ptr<buffer::BufferPool> pool;
     std::unique_ptr<HeapFile> catalog;
     std::map<std::string, Table, std::less<>> tables;
-    std::recursive_mutex mutex;
+    CatalogMutex mutex;
+    SessionScheduler scheduler;
+    std::size_t read_transactions = 0;
     std::shared_ptr<const void> owner;
     std::uint64_t next_id = catalog_owner + 1;
     bool poisoned = false;
 };
 
 Database::Database(const std::filesystem::path& path, std::size_t frames, std::shared_ptr<DiskIo> io)
-    : impl_(std::make_unique<Impl>(path, frames, std::move(io))) {}
+    : impl_(std::make_shared<Impl>(path, frames, std::move(io))) {}
 Database::~Database() = default;
+
+Database::Database(std::shared_ptr<Impl> impl, std::shared_ptr<const void> identity)
+    : impl_(std::move(impl)), session_id_(std::move(identity)) {}
+
+const std::shared_ptr<const void>& Database::identity() const {
+    return session_id_ ? session_id_ : Impl::thread_owner();
+}
+
+SessionScheduler& Database::scheduler() { return impl_->scheduler; }
+
+std::size_t Database::waiting_sessions() const { return impl_->scheduler.waiting(); }
+
+bool Database::owns_write_transaction() const {
+    std::shared_lock lock(impl_->mutex);
+    return impl_->owner == identity();
+}
+
+void Database::open_read_transaction() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open(identity());
+    if (impl_->owner) throw std::logic_error("Cannot reserve committed state with an active writer");
+    ++impl_->read_transactions;
+}
+
+void Database::close_read_transaction() {
+    std::lock_guard lock(impl_->mutex);
+    --impl_->read_transactions;
+}
+
+void Database::read_statement(const std::function<void()>& operation) const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    operation();
+}
+
+void Database::abort_statement() {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->owner == identity() && !impl_->poisoned) impl_->rollback(identity());
+}
 
 void Database::begin() {
     std::lock_guard lock(impl_->mutex);
-    impl_->begin();
+    impl_->begin(identity());
 }
 
 void Database::commit() {
     std::lock_guard lock(impl_->mutex);
-    impl_->commit();
+    impl_->commit(identity());
 }
 
 void Database::rollback() {
     std::lock_guard lock(impl_->mutex);
-    impl_->rollback();
+    impl_->rollback(identity());
 }
 
 void Database::statement(const std::function<void()>& operation) {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
-    impl_->mutate(operation);
+    impl_->require_open(identity());
+    impl_->mutate(identity(), operation);
 }
 
 TableId Database::create_table(std::string name, std::vector<Column> columns) {
     check_name(name);
     check_columns(columns);
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     if (impl_->tables.contains(name)) throw std::invalid_argument("Table already exists");
     const auto id = impl_->reserve_id();
     TableInfo info{id, name, std::move(columns)};
     auto bytes = table_entry(info);
-    return impl_->mutate([&] {
+    return impl_->mutate(identity(), [&] {
         const auto row = impl_->catalog->insert(bytes);
         const auto inserted = impl_->tables.emplace(std::move(name), Impl::Table{std::move(info), row,
             std::make_unique<HeapFile>(impl_->pool, id), {}}).first;
@@ -560,9 +610,9 @@ TableId Database::create_table(std::string name, std::vector<Column> columns) {
 
 void Database::drop_table(std::string_view name) {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     auto& table = impl_->by_name(name);
-    impl_->mutate([&] {
+    impl_->mutate(identity(), [&] {
         for (const auto& idx : table.indexes) {
             impl_->retire(idx.catalog_row, idx.info.id);
             idx.tree->drop();
@@ -575,22 +625,22 @@ void Database::drop_table(std::string_view name) {
 }
 
 TableInfo Database::table(std::string_view name) const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     return impl_->by_name(name).info;
 }
 
 std::vector<TableInfo> Database::tables() const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     std::vector<TableInfo> output;
     for (const auto& [name, table] : impl_->tables) output.push_back(table.info);
     return output;
 }
 
 std::vector<IndexInfo> Database::indexes(std::string_view name) const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     std::vector<IndexInfo> output;
     for (const auto& idx : impl_->by_name(name).indexes) output.push_back(idx.info);
     return output;
@@ -599,7 +649,7 @@ std::vector<IndexInfo> Database::indexes(std::string_view name) const {
 void Database::create_index(std::string name, std::string_view table_name, std::string_view column) {
     check_name(name);
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     auto& table = impl_->by_name(table_name);
     const auto col = column_number(table.info, column);
     if (name.starts_with("_primary_") || impl_->find_index(name) ||
@@ -607,17 +657,17 @@ void Database::create_index(std::string name, std::string_view table_name, std::
         throw std::invalid_argument("Index name unavailable or column is not an integer type");
     }
     const auto id = impl_->reserve_id();
-    impl_->mutate([&] { impl_->add_index(table, std::move(name), col, id); });
+    impl_->mutate(identity(), [&] { impl_->add_index(table, std::move(name), col, id); });
 }
 
 void Database::drop_index(std::string_view name) {
     if (name.starts_with("_primary_")) throw std::invalid_argument("Cannot drop primary-key index");
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     for (auto& [table_name, table] : impl_->tables) {
         const auto found = std::ranges::find_if(table.indexes, [&](const auto& idx) { return idx.info.name == name; });
         if (found == table.indexes.end()) continue;
-        return impl_->mutate([&] {
+        return impl_->mutate(identity(), [&] {
             impl_->retire(found->catalog_row, found->info.id);
             found->tree->drop();
             table.indexes.erase(found);
@@ -632,7 +682,7 @@ RowId Database::insert(std::string_view name, Row row) {
 
 std::vector<RowId> Database::insert(std::string_view name, std::vector<Row> rows) {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     auto& table = impl_->by_name(name);
     std::vector<Bytes> bytes;
     for (auto& row : rows) {
@@ -642,7 +692,7 @@ std::vector<RowId> Database::insert(std::string_view name, std::vector<Row> rows
     Impl::check_constraints(table, rows);
     std::vector<RowId> inserted;
     inserted.reserve(rows.size());
-    return impl_->mutate([&] {
+    return impl_->mutate(identity(), [&] {
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const auto id = table.heap->insert(bytes[i]);
             Impl::index_row(table, id, rows[i], true);
@@ -653,8 +703,8 @@ std::vector<RowId> Database::insert(std::string_view name, std::vector<Row> rows
 }
 
 std::optional<Row> Database::get(RowId id) const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     for (const auto& [name, table] : impl_->tables) {
         if (table.info.id == id.table) {
             const auto bytes = table.heap->get(id.record);
@@ -669,7 +719,7 @@ std::size_t Database::update(std::string_view name, std::string_view column, Val
                              const std::optional<Predicate>& predicate,
                              const std::optional<std::string>& arithmetic_source, bool subtract) {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     auto& table = impl_->by_name(name);
     const auto col = column_number(table.info, column);
     std::optional<std::size_t> source;
@@ -694,7 +744,7 @@ std::size_t Database::update(std::string_view name, std::string_view column, Val
         changes.emplace(id, std::move(row));
     });
     Impl::check_constraints(table, {}, changes);
-    return impl_->mutate([&] {
+    return impl_->mutate(identity(), [&] {
         for (const auto& [id, row] : changes) {
             Impl::index_row(table, id, originals.at(id), false);
             if (!table.heap->update(id, encoded.at(id))) throw CorruptionError("Missing row during update");
@@ -706,13 +756,13 @@ std::size_t Database::update(std::string_view name, std::string_view column, Val
 
 std::size_t Database::erase(std::string_view name, const std::optional<Predicate>& predicate) {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     auto& table = impl_->by_name(name);
     const auto condition = bind_predicate(table.info, predicate);
     std::vector<std::pair<RecordId, Row>> rows;
     Impl::visit(table, condition, Impl::choose(table, condition),
                 [&](RecordId id, Row row) { rows.emplace_back(id, std::move(row)); });
-    return impl_->mutate([&] {
+    return impl_->mutate(identity(), [&] {
         for (const auto& [id, row] : rows) {
             Impl::index_row(table, id, row, false);
             if (!table.heap->erase(id)) throw CorruptionError("Missing row during delete");
@@ -723,8 +773,8 @@ std::size_t Database::erase(std::string_view name, const std::optional<Predicate
 
 Plan Database::explain(std::string_view name, const std::optional<Predicate>& predicate,
                        bool force_scan) const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     const auto& table = impl_->by_name(name);
     const auto condition = bind_predicate(table.info, predicate);
     const auto* idx = Impl::choose(table, condition, force_scan);
@@ -736,8 +786,8 @@ Plan Database::explain(std::string_view name, const std::optional<Predicate>& pr
 
 std::vector<Row> Database::select(std::string_view name, const std::vector<std::string>& columns,
                                   const std::optional<Predicate>& predicate, bool force_scan) const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     const auto& table = impl_->by_name(name);
     std::vector<std::size_t> positions;
     for (const auto& column : columns) positions.push_back(column_number(table.info, column));
@@ -754,15 +804,25 @@ std::vector<Row> Database::select(std::string_view name, const std::vector<std::
     return result;
 }
 
+void Database::scan(const std::string& name, const std::optional<Predicate>& predicate, bool force_scan,
+                    const std::function<bool(Row)>& visitor) const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    const auto& table = impl_->by_name(name);
+    const auto condition = bind_predicate(table.info, predicate);
+    Impl::visit_while(table, condition, Impl::choose(table, condition, force_scan),
+                      [&](RecordId, Row row) { return visitor(std::move(row)); });
+}
+
 void Database::validate() const {
-    std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
     impl_->validate();
 }
 
 void Database::sync() {
     std::lock_guard lock(impl_->mutex);
-    impl_->require_open();
+    impl_->require_open(identity());
     if (impl_->owner) throw std::logic_error("SYNC requires no active transaction");
     try {
         impl_->pool->sync();

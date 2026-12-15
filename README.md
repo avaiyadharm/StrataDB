@@ -35,7 +35,7 @@ Use `./build/stratadb_sql school.sdb` with SQL on standard input. The relational
 
 ## Scope
 
-Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Concurrent transactions, networking, and replication remain on the roadmap.
+Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. Simultaneous writers, networking, and replication remain on the roadmap.
 
 - [Architecture and roadmap](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)
@@ -45,3 +45,6 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 - [Relational engineering report](docs/RELATIONAL_REPORT.md)
 - [Transactions and recovery](docs/TRANSACTIONS.md)
 - [Transaction engineering report](docs/TRANSACTION_REPORT.md)
+- [Sessions and admission](docs/SESSIONS.md)
+- [Query execution](docs/QUERY_EXECUTION.md)
+- [Session and query engineering report](docs/SESSION_QUERY_REPORT.md)

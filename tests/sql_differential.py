@@ -66,6 +66,22 @@ def main(shell):
                 "SELECT * FROM students WHERE cgpa >= 8.0",
                 "UPDATE students SET cgpa = 7.5 WHERE cgpa > 9",
                 "SELECT * FROM students WHERE cgpa IS NOT NULL",
+                "SELECT id, (id + 1) * 2 AS adjusted FROM students WHERE id >= 1 "
+                "ORDER BY adjusted DESC LIMIT 3 OFFSET 1",
+                "SELECT id, name FROM students WHERE cgpa BETWEEN 8.0 AND 9.5 AND NOT name = 'Alice'",
+                "SELECT id FROM students WHERE cgpa IS NULL OR (cgpa > 8.0 AND id < 5)",
+                "SELECT id FROM students WHERE NOT (cgpa >= 8.0 OR cgpa IS NULL)",
+                "SELECT id FROM students WHERE cgpa IS NULL AND (NULL OR id > 3)",
+                "SELECT s.id, s.name FROM students AS s ORDER BY s.cgpa ASC, s.id DESC LIMIT 2",
+                "SELECT id, (id + 3) / 2 AS cut FROM students WHERE id > 1",
+                "CREATE TABLE departments (id INTEGER PRIMARY KEY, name VARCHAR(30))",
+                "INSERT INTO departments VALUES (1, 'Engineering'), (2, 'Research'), (99, 'No match')",
+                "SELECT d.name AS department, COUNT(*) AS n, AVG(s.cgpa) AS average "
+                "FROM students AS s INNER JOIN departments AS d ON s.id = d.id GROUP BY d.name",
+                "SELECT d.name AS department, COUNT(s.id) AS n, MIN(s.cgpa) AS minimum "
+                "FROM departments AS d LEFT JOIN students AS s ON s.id = d.id GROUP BY d.name",
+                "SELECT DISTINCT cgpa FROM students ORDER BY cgpa DESC LIMIT 3",
+                "SELECT COUNT(*) AS n, SUM(id) AS total, MIN(id) AS low, MAX(id) AS high, AVG(id) AS mean FROM students WHERE id < 5",
                 "DROP TABLE tallies",
             ])
             for statement in statements:

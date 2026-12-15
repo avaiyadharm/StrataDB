@@ -20,7 +20,7 @@ The catalog uses reserved owner ID 1 and the existing binary record codec. Its t
 
 Table-owned heap pages are self-identifying. A per-table linked page chain would reduce the work needed to reconstruct the directory, but allocation would also have to persist changes to the links. The ownership directory avoids link maintenance and makes it straightforward to reject cross-table forwarding. A row identifier combines the table ID and physical page and slot. Dropping a table returns its heap and index pages to the allocator. The table ID is retired, so an old row identifier cannot resolve after physical page reuse.
 
-A database mutex serializes a whole SQL statement, including binding and execution. An active explicit transaction reserves the database for its owner thread. C++ callers can use the statement wrapper to group related API calls. The existing disk manager and page guards retain their locking rules.
+A database mutex serializes a whole SQL statement, including binding and execution. An active explicit transaction reserves the database for its owner session. Read-only sessions share committed access. See [session admission](SESSIONS.md) for scheduling and compatibility details. The existing disk manager and page guards retain their locking rules.
 
 ## Constraints and index maintenance
 
@@ -32,7 +32,7 @@ A multi-row statement preflights types, record size, and uniqueness before mutat
 
 SQL input is tokenized with byte positions and parsed into a typed statement. Binding resolves table and column names and normalizes literal values. The planner chooses a B+ Tree lookup or range scan for a compatible integer comparison. Other predicates use the heap's streaming scan. Both access paths apply the same bound predicate before projection.
 
-For example, in `SELECT name FROM students WHERE id = 100`, the primary-key index provides matching record IDs. The table heap resolves each ID through the shared buffer pool, follows a relocation if present, decodes the record, and projects `name`. A point lookup traverses the height of the B+ Tree and any matching leaf span. A sequential scan tests each row and uses bounded scan state. The public result collects selected rows in memory. The planner uses rules and has no cost model.
+For example, in `SELECT name FROM students WHERE id = 100`, the primary-key index provides matching record IDs. The table heap resolves each ID through the shared buffer pool, follows a relocation if present, decodes the record, and projects `name`. A point lookup traverses the height of the B+ Tree and any matching leaf span. A sequential scan tests each row and uses bounded scan state. The public result collects selected rows in memory. The planner uses rules and has no cost model. See [query execution](QUERY_EXECUTION.md) for the SQL operators and streaming API.
 
 ## Durability boundary
 

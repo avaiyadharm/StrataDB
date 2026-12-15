@@ -1,0 +1,11 @@
+# Query execution
+
+SELECT expressions are parsed into syntax trees. The binder resolves each column to a row position and checks operand types. Qualified names use the source table or its alias. Arithmetic supports integer and double operands, rejects overflow and division by zero, and propagates NULL. Integer division truncates toward zero. Mixed numeric comparisons preserve the distinction between large integers and nearby doubles. WHERE keeps only TRUE. AND, OR, NOT, BETWEEN and IS NULL account for SQL UNKNOWN.
+
+The executor streams rows from a heap scan or B+ Tree iterator through filtering and projection. A compatible single integer comparison can select an index point or range scan. The same bound filter checks the result of either access path. LIMIT and OFFSET stop the source when further rows are unnecessary. `Session::stream` gives the caller the output column names and one row at a time. Returning false stops upstream work without buffering the remaining rows. ORDER BY, DISTINCT, and grouping keep the intermediate state they require.
+
+A two-table INNER or LEFT JOIN builds the right input and streams the left. A qualified integer equijoin uses a hash table of right-row positions. Other predicates use nested loops. Both paths evaluate the bound ON expression, preserve duplicate matches and handle NULL correctly. LEFT JOIN emits a null-extended row when no right row matches. EXPLAIN identifies the selected path. The hash selection is rule-based.
+
+GROUP BY keeps one aggregate state per key. COUNT, SUM, AVG, MIN and MAX ignore NULL inputs except COUNT(*), which counts rows. A global aggregate on an empty input returns zero for COUNT and NULL for the other aggregates. A nonaggregate projection in a grouped query must match a grouping expression. Aggregate functions must appear directly in the projection. Grouped ORDER BY accepts output column names.
+
+Sort, grouping, join build, DISTINCT, and collected results each have an approximate 64 MiB memory budget. The join probes at most ten million candidate pairs. These budgets are enforced per operator rather than tracked through a shared allocator. Complex aggregate expressions, HAVING, multiway joins, query statistics, cost-based optimization, a pull cursor with cross-request lifetime, EXPLAIN ANALYZE, and remote execution remain pending.

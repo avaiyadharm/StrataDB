@@ -33,9 +33,13 @@ The first two commands print the assigned record IDs. The last command lists tho
 
 Use `./build/stratadb_sql school.sdb` with SQL on standard input. The relational format supports multiple tables, persistent schemas, and automatically discovered indexes. See the [SQL examples and supported syntax](docs/SQL_GRAMMAR.md) and the [relational design](docs/RELATIONAL_DESIGN.md).
 
+## Local TCP server
+
+Use `./build/stratadb_server school.sdb 8818` and connect with `./build/stratadb_remote 8818`. The Python client supports typed parameters and streaming rows. See the [network protocol and SDK examples](docs/NETWORK_PROTOCOL.md).
+
 ## Scope
 
-Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. Simultaneous writers, networking, and replication remain on the roadmap.
+Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. Replication remains on the roadmap.
 
 - [Architecture and roadmap](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)
@@ -48,3 +52,4 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 - [Sessions and admission](docs/SESSIONS.md)
 - [Query execution](docs/QUERY_EXECUTION.md)
 - [Session and query engineering report](docs/SESSION_QUERY_REPORT.md)
+- [Optimizer and local TCP verification](docs/OPTIMIZER_NETWORK_REPORT.md)

@@ -56,3 +56,16 @@ foreach(test ownership admission expressions operators streaming)
     add_test(NAME sessions.${test} COMMAND stratadb_session_query_tests ${test})
     set_tests_properties(sessions.${test} PROPERTIES TIMEOUT 30)
 endforeach()
+
+add_executable(stratadb_optimizer_tests optimizer_tests.cpp)
+target_link_libraries(stratadb_optimizer_tests PRIVATE stratadb_storage)
+stratadb_compiler_options(stratadb_optimizer_tests)
+add_test(NAME query.optimizer COMMAND stratadb_optimizer_tests optimizer)
+add_test(NAME query.multiway COMMAND stratadb_optimizer_tests relational)
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME network.integration
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/network_integration.py"
+            $<TARGET_FILE:stratadb_server> $<TARGET_FILE:stratadb_remote>)
+    set_tests_properties(network.integration PROPERTIES TIMEOUT 45)
+endif()

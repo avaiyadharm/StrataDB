@@ -7,6 +7,7 @@ add_library(stratadb_storage STATIC
     src/disk_manager.cpp
     src/heap_file.cpp
     src/page.cpp
+    src/plan.cpp
     src/record.cpp
     src/redo_log.cpp
     src/sql.cpp

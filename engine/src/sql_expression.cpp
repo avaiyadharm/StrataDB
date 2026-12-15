@@ -151,7 +151,9 @@ BoundExpression bind_expression(const Expr& expr, const std::vector<SourceColumn
             position = i;
         }
         if (!position) throw std::invalid_argument("Unknown column " + expr.name);
-        return {column_type(source[*position].column.type), [index = *position](const Row& row) { return row[index]; }};
+        const auto& column = source[*position];
+        return {column.expression_type.value_or(column_type(column.column.type)),
+                [index = *position](const Row& row) { return row[index]; }};
     }
     auto left = bind_expression(*expr.args[0], source);
     if (op == Op::is_null || op == Op::is_not_null || op == Op::negate || op == Op::plus || op == Op::minus) {

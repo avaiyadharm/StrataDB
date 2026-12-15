@@ -30,12 +30,7 @@ void print_value(const Value& value) {
 
 void print(const SqlResult& result) {
     if (result.plan) {
-        const auto access = result.plan->access;
-        const char* label = access == Access::index_lookup ? "index_lookup"
-                            : access == Access::index_range ? "index_range"
-                            : access == Access::nested_loop_join ? "nested_loop_join"
-                            : access == Access::hash_join ? "hash_join" : "sequential_scan";
-        std::cout << label << '\t' << result.plan->table << '\t' << result.plan->index << '\n';
+        std::cout << explain_text(*result.plan) << '\n';
         return;
     }
     if (result.columns.empty()) {

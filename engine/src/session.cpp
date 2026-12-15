@@ -88,12 +88,12 @@ Session::~Session() {
     try { close(); } catch (...) { /* Failed rollback is surfaced by close or subsequent database access. */ }
 }
 
-SqlResult Session::execute(std::string_view sql, bool force_scan) {
+SqlResult Session::execute(std::string_view sql, bool force_scan, std::span<const Value> parameters) {
     std::lock_guard lock(state_->mutex);
     state_->require_open();
     SqlMode mode;
     try {
-        mode = sql_mode(sql);
+        mode = sql_mode(sql, parameters);
     } catch (...) {
         state_->abort_if_active();
         throw;
@@ -108,13 +108,13 @@ SqlResult Session::execute(std::string_view sql, bool force_scan) {
     const bool read = mode == SqlMode::read;
     if (!state_->lease) {
         const auto lease = state_->database.scheduler().acquire(read, state_->timeout, state_->stop.get_token());
-        return execute_sql(state_->database, sql, force_scan);
+        return execute_sql(state_->database, sql, force_scan, parameters, state_->stop.get_token());
     }
     try {
         if (!read && state_->kind == SessionTransaction::read_only) {
             throw std::logic_error("Write requested in read-only transaction");
         }
-        return execute_sql(state_->database, sql, force_scan);
+        return execute_sql(state_->database, sql, force_scan, parameters, state_->stop.get_token());
     } catch (...) {
         state_->abort_if_active();
         throw;
@@ -123,17 +123,17 @@ SqlResult Session::execute(std::string_view sql, bool force_scan) {
 
 void Session::stream(std::string_view sql,
                      const std::function<void(const std::vector<std::string>&)>& columns,
-                     const std::function<bool(Row)>& rows, bool force_scan) {
+                     const std::function<bool(Row)>& rows, bool force_scan, std::span<const Value> parameters) {
     std::lock_guard lock(state_->mutex);
     state_->require_open();
     const auto stop = state_->stop.get_token();
     if (!state_->lease) {
         const auto lease = state_->database.scheduler().acquire(true, state_->timeout, stop);
-        stream_sql(state_->database, sql, columns, rows, force_scan, stop);
+        stream_sql(state_->database, sql, columns, rows, force_scan, stop, parameters);
         return;
     }
     try {
-        stream_sql(state_->database, sql, columns, rows, force_scan, stop);
+        stream_sql(state_->database, sql, columns, rows, force_scan, stop, parameters);
     } catch (...) {
         state_->abort_if_active();
         throw;
@@ -165,6 +165,8 @@ void Session::close() {
 }
 
 void Session::cancel() { close(); }
+
+void Session::request_cancel() noexcept { state_->stop.request_stop(); }
 
 std::uint64_t Session::id() const noexcept { return state_->id; }
 

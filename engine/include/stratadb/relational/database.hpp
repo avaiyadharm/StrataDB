@@ -1,6 +1,7 @@
 #pragma once
 
 #include "stratadb/storage/record.hpp"
+#include "stratadb/relational/plan.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -52,13 +53,6 @@ struct Predicate {
     Value value{};
 };
 
-enum class Access { sequential_scan, index_lookup, index_range, nested_loop_join, hash_join };
-struct Plan {
-    Access access;
-    std::string table;
-    std::string index;
-};
-
 class Session;
 class SessionScheduler;
 
@@ -99,6 +93,13 @@ public:
                             const std::optional<Predicate>& predicate = {}, bool force_scan = false) const;
     void scan(const std::string& table, const std::optional<Predicate>& predicate, bool force_scan,
               const std::function<bool(Row)>& visitor) const;
+    void analyze(std::string_view table);
+    std::vector<ColumnStatistics> statistics(std::string_view table) const;
+    Plan optimize_scan(std::string_view table, const std::vector<IntegerRange>& ranges,
+                       bool force_scan = false) const;
+    void scan_plan(const Plan& plan, const std::function<bool(Row)>& visitor) const;
+    std::size_t transform(const Plan& plan, const std::function<bool(const Row&)>& filter,
+                          const std::function<Row(const Row&)>& update = {});
     void validate() const;
     void sync();
 

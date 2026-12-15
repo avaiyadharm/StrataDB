@@ -10,7 +10,8 @@ StrataDB is a C++20 relational database project. The storage layer exposes a pub
 | Heap file | Uses the shared buffer pool. Maintains an in-memory free-space directory reconstructed at open and resolves record IDs, including relocated records. |
 | Buffer pool | Shares pinned frames and page latches between the heap and indexes. Uses LRU or CLOCK and writes dirty pages through the disk manager. |
 | B+ Tree | Persists integer-key entries in typed pages. Stores the root in an anchor and links leaves for ordered traversal. |
-| Future relational and distributed layers | Will build on the single-node engine as defined in the roadmap. |
+| Query planner and executor | Uses catalog statistics to choose scan and join access paths. Enforces a query-wide budget for retained operator state. |
+| TCP server | Owns the loopback listener and maps each connection onto a session. Uses the same admission and commit path as embedded SQL. |
 
 The storage engine uses fixed 4096-byte pages and explicit synchronization. Heap mutations write through the pool, while index pages can remain dirty until eviction or a flush. Full-page checksums detect invalid data on read. Recovery of damaged pages requires a valid copy. Heap updates that outgrow their page leave an address in the original slot and move bytes into an internal slot on another page. The heap validates the address graph on open. Raw storage operations touching multiple pages use the original synchronization boundary. Embedded relational transactions commit through the physical redo log. A file that reports an I/O error during mutation should be closed and inspected before further writes.
 
@@ -26,7 +27,7 @@ See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational desi
 | Buffer pool and indexing | Shared page cache, RAII guards, LRU and CLOCK, persistent integer B+ Tree | Reopen index and compare randomized operations with a reference container |
 | SQL execution | Catalog, SQL parser, planner, execution and EXPLAIN | Execute supported SQL against the custom heap and validate results |
 | Transactions and recovery | Serialized transactions, physical redo and synchronous checkpoints. Concurrent locking and deadlock handling are planned. | Process crash tests and documented isolation guarantees |
-| Server and clients | TCP server, CLI, Python SDK, authentication, gateway and telemetry | End-to-end client workflows and safe frame validation |
+| Server and clients | Loopback TCP, remote CLI, typed Python SDK, streaming and telemetry. Authentication and gateway are planned. | End-to-end client workflows and frame validation |
 | Replication | Replication, quorum commits, elections and failover | Three-node failure and partition tests |
 | Studio | Studio and live engine visualizations | Browser workflows backed by the engine |
 | Performance and packaging | Profiling, reproducible benchmarks, packaging and portfolio release | Reproducible results, release documentation and demonstration |

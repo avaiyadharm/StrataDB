@@ -28,6 +28,7 @@ struct BoundExpression {
 struct SourceColumn {
     Column column;
     std::string qualifier;
+    std::optional<ValueType> expression_type{};
 };
 
 std::vector<SourceColumn> source_columns(const TableInfo& table, std::string_view alias);

@@ -1,0 +1,7 @@
+mode,trial,repetitions,rows_per_request,median_us,p95_us
+typed_lookup,1,200,1,98.10,133.83
+stream_scan,1,30,1000,12735.77,13377.70
+typed_lookup,2,200,1,97.99,152.66
+stream_scan,2,30,1000,13084.34,21246.96
+typed_lookup,3,200,1,216.03,328.93
+stream_scan,3,30,1000,14021.67,19566.16

@@ -42,7 +42,7 @@ struct Groups::Cell {
 };
 
 Groups::Groups(const std::vector<Expression>& grouping, std::span<const Expr* const> projection,
-               const std::vector<SourceColumn>& source) {
+               const std::vector<SourceColumn>& source, QueryMemory& memory) : memory_(memory) {
     for (const auto& key : grouping) keys_.push_back(bind_expression(*key, source));
     for (const auto* expr : projection) {
         if (expr->op != Op::aggregate) {
@@ -72,7 +72,10 @@ Groups::Groups(const std::vector<Expression>& grouping, std::span<const Expr* co
             projection_.push_back({function, 0, std::move(input)});
         }
     }
-    if (keys_.empty()) groups_.try_emplace(Row{}, projection_.size());
+    if (keys_.empty()) {
+        memory_.charge(projection_.size() * sizeof(Cell) + 64);
+        groups_.try_emplace(Row{}, projection_.size());
+    }
 }
 
 Groups::~Groups() = default;
@@ -82,8 +85,7 @@ void Groups::add(const Row& row) {
     for (const auto& expression : keys_) key.push_back(expression.evaluate(row));
     auto entry = groups_.find(key);
     if (entry == groups_.end()) {
-        bytes_ += row_memory(key) + projection_.size() * sizeof(Cell) + 64;
-        if (bytes_ > query_budget) throw std::length_error("GROUP BY exceeds query memory budget");
+        memory_.charge(row_memory(key) + projection_.size() * sizeof(Cell) + 64);
         entry = groups_.try_emplace(std::move(key), projection_.size()).first;
     }
     for (std::size_t i = 0; i < projection_.size(); ++i) {
@@ -112,9 +114,8 @@ void Groups::add(const Row& row) {
         case Function::maximum:
             if (cell.count == 1 || (aggregate.function == Function::minimum
                 ? less(value, cell.extreme) : less(cell.extreme, value))) {
-                if (const auto* old = std::get_if<std::string>(&cell.extreme)) bytes_ -= old->size();
-                if (const auto* text = std::get_if<std::string>(&value)) bytes_ += text->size();
-                if (bytes_ > query_budget) throw std::length_error("Aggregate exceeds query memory budget");
+                if (const auto* old = std::get_if<std::string>(&cell.extreme)) memory_.release(old->size());
+                if (const auto* text = std::get_if<std::string>(&value)) memory_.charge(text->size());
                 cell.extreme = value;
             }
             break;

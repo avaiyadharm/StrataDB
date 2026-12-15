@@ -82,6 +82,19 @@ def main(shell):
                 "FROM departments AS d LEFT JOIN students AS s ON s.id = d.id GROUP BY d.name",
                 "SELECT DISTINCT cgpa FROM students ORDER BY cgpa DESC LIMIT 3",
                 "SELECT COUNT(*) AS n, SUM(id) AS total, MIN(id) AS low, MAX(id) AS high, AVG(id) AS mean FROM students WHERE id < 5",
+                "CREATE TABLE faculties (id INTEGER PRIMARY KEY, label VARCHAR(30))",
+                "INSERT INTO faculties VALUES (1, 'Science'), (2, 'Arts')",
+                "SELECT f.label AS label, SUM(s.id) * 2 + COUNT(*) AS total "
+                "FROM students AS s JOIN departments AS d ON s.id = d.id "
+                "JOIN faculties AS f ON d.id = f.id GROUP BY f.label HAVING SUM(s.id) + COUNT(*) > 1",
+                "SELECT d.id AS id, f.label AS label FROM departments AS d "
+                "LEFT JOIN students AS s ON d.id = s.id LEFT JOIN faculties AS f ON s.id = f.id",
+                "SELECT SUM(NULL) + 1 AS n FROM students",
+                "SELECT COUNT(*) AS n FROM students HAVING MIN(NULL) > 1",
+                "UPDATE students SET name = 'updated', cgpa = (id + cgpa) / 2 WHERE id > 1 AND cgpa IS NOT NULL",
+                "SELECT id, name, cgpa FROM students",
+                "DELETE FROM students WHERE (id + 1) < 7 OR cgpa BETWEEN 3 AND 4",
+                "SELECT id, name, cgpa FROM students",
                 "DROP TABLE tallies",
             ])
             for statement in statements:

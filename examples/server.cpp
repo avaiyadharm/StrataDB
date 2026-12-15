@@ -1,0 +1,299 @@
+#include "stratadb/net/protocol.hpp"
+#include "stratadb/relational/session.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <deque>
+#include <fcntl.h>
+#include <iostream>
+#include <limits>
+#include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
+#include <set>
+#include <sys/socket.h>
+#include <system_error>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+using namespace stratadb;
+using namespace stratadb::net;
+using namespace stratadb::relational;
+
+static_assert(std::atomic<int>::is_always_lock_free);
+std::atomic<int> signal_fd{-1};
+void signal_handler(int) {
+    const int saved = errno;
+    const char byte = 'q';
+    const auto fd = signal_fd.load(std::memory_order_relaxed);
+    if (fd >= 0) ::write(fd, &byte, 1);
+    errno = saved;
+}
+
+[[noreturn]] void fail(const char* operation) {
+    throw std::system_error(errno, std::generic_category(), operation);
+}
+
+struct Telemetry {
+    std::atomic<std::uint64_t> connections{0};
+    std::atomic<std::uint64_t> active{0};
+    std::atomic<std::uint64_t> refused{0};
+    std::atomic<std::uint64_t> requests{0};
+    std::atomic<std::uint64_t> errors{0};
+    std::atomic<std::uint64_t> rows{0};
+    std::atomic<std::uint64_t> sent{0};
+    std::atomic<std::uint64_t> query_microseconds{0};
+};
+
+Encoder metric_columns() {
+    Encoder out;
+    out.columns(std::vector<std::string>{"connections", "active", "refused", "requests", "errors",
+                                        "rows", "bytes_sent", "query_microseconds", "waiting_sessions"});
+    return out;
+}
+
+void send_response(int fd, Message kind, std::uint32_t request, Encoder out, Telemetry& telemetry) {
+    telemetry.sent += net::send(fd, {kind, request, std::move(out).take()});
+}
+
+void send_error(int fd, std::uint32_t request, Error code, std::string_view message,
+                Telemetry& telemetry, std::size_t offset = std::numeric_limits<std::uint32_t>::max()) {
+    ++telemetry.errors;
+    Encoder out;
+    out.u8(static_cast<std::uint8_t>(code));
+    out.u32(static_cast<std::uint32_t>(offset));
+    out.string(message.substr(0, 4096));
+    send_response(fd, Message::error, request, std::move(out), telemetry);
+}
+
+void watch_disconnect(int fd, Session& session, std::atomic<bool>& executing, std::stop_token stop) {
+    using namespace std::chrono_literals;
+    while (!stop.stop_requested()) {
+        if (executing.load()) {
+            pollfd descriptor{fd, POLLIN, 0};
+            const auto count = ::poll(&descriptor, 1, 20);
+            if (count > 0) {
+                const auto events = descriptor.revents;
+                std::byte byte{};
+                if ((events & (POLLHUP | POLLERR | POLLNVAL)) ||
+                    ((events & POLLIN) && ::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0)) {
+                    session.request_cancel();
+                    return;
+                }
+            }
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+}
+
+void serve(Database& database, int fd, Telemetry& telemetry) {
+    configure_connection(fd);
+    Session session(database);
+    std::atomic<bool> executing{false};
+    std::jthread watcher([&](std::stop_token stop) { watch_disconnect(fd, session, executing, stop); });
+    while (const auto frame = receive(fd)) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto request = frame->request;
+        ++telemetry.requests;
+        executing = true;
+        try {
+            Decoder in(frame->payload);
+            std::size_t affected = 0;
+            const auto send_columns = [&](const std::vector<std::string>& names) {
+                Encoder out;
+                out.columns(names);
+                send_response(fd, Message::columns, request, std::move(out), telemetry);
+            };
+            const auto send_row = [&](Row row) {
+                Encoder out;
+                out.row(row);
+                send_response(fd, Message::row, request, std::move(out), telemetry);
+                ++telemetry.rows;
+                return true;
+            };
+            if (frame->type == Message::telemetry) {
+                in.end();
+                send_response(fd, Message::columns, request, metric_columns(), telemetry);
+                const auto number = [](const auto& counter) { return static_cast<std::int64_t>(counter.load()); };
+                send_row({number(telemetry.connections), number(telemetry.active), number(telemetry.refused),
+                          number(telemetry.requests), number(telemetry.errors), number(telemetry.rows),
+                          number(telemetry.sent), number(telemetry.query_microseconds),
+                          static_cast<std::int64_t>(database.waiting_sessions())});
+            } else {
+                if (frame->type != Message::execute && frame->type != Message::stream) {
+                    throw ProtocolError("Unknown request type");
+                }
+                const auto sql = in.string();
+                const auto parameters = in.row(256);
+                in.end();
+                if (frame->type == Message::stream) session.stream(sql, send_columns, send_row, false, parameters);
+                else {
+                    auto result = session.execute(sql, false, parameters);
+                    if (!result.columns.empty()) send_columns(result.columns);
+                    for (auto& row : result.rows) send_row(std::move(row));
+                    if (result.plan) {
+                        Encoder plan;
+                        plan.plan(*result.plan);
+                        send_response(fd, Message::plan, request, std::move(plan), telemetry);
+                    }
+                    affected = result.affected;
+                }
+            }
+            Encoder end;
+            end.u64(affected);
+            send_response(fd, Message::complete, request, std::move(end), telemetry);
+        } catch (const ProtocolError& error) {
+            send_error(fd, request, Error::protocol, error.what(), telemetry);
+            return;
+        } catch (const SqlError& error) {
+            send_error(fd, request, Error::sql, error.what(), telemetry, error.offset());
+        } catch (const std::invalid_argument& error) {
+            send_error(fd, request, Error::constraint, error.what(), telemetry);
+        } catch (const std::logic_error& error) {
+            send_error(fd, request, Error::session, error.what(), telemetry);
+        } catch (const std::exception& error) {
+            send_error(fd, request, Error::engine, error.what(), telemetry);
+        }
+        executing = false;
+        telemetry.query_microseconds += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count());
+    }
+}
+
+class Workers {
+public:
+    Workers(Database& database, Telemetry& telemetry, unsigned count)
+        : database_(database), telemetry_(telemetry) {
+        for (unsigned i = 0; i < count; ++i) {
+            workers_.emplace_back([&](std::stop_token stop) { run(stop); });
+        }
+    }
+    ~Workers() {
+        {
+            std::lock_guard lock(mutex_);
+            for (auto& worker : workers_) worker.request_stop();
+            queue_.clear();
+            for (const auto fd : active_) ::shutdown(fd, SHUT_RDWR);
+        }
+        workers_.clear();
+    }
+
+    void accept(Socket socket) {
+        std::lock_guard lock(mutex_);
+        if (queue_.size() >= 64) { ++telemetry_.refused; return; }
+        queue_.push_back(std::move(socket));
+        ++telemetry_.connections;
+        changed_.notify_one();
+    }
+
+private:
+    void run(std::stop_token stop) {
+        for (;;) {
+            Socket socket;
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, stop, [&] { return !queue_.empty(); });
+                if (stop.stop_requested()) return;
+                socket = std::move(queue_.front());
+                queue_.pop_front();
+                active_.insert(socket.get());
+                ++telemetry_.active;
+            }
+            try { serve(database_, socket.get(), telemetry_); }
+            catch (const std::exception& error) {
+                ++telemetry_.errors;
+                std::lock_guard lock(mutex_);
+                std::cerr << "Connection ended: " << error.what() << '\n';
+            }
+            {
+                std::lock_guard lock(mutex_);
+                active_.erase(socket.get());
+                --telemetry_.active;
+            }
+        }
+    }
+
+    Database& database_;
+    Telemetry& telemetry_;
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    std::deque<Socket> queue_;
+    std::set<int> active_;
+    std::vector<std::jthread> workers_;
+};
+
+unsigned number(std::string_view input, unsigned maximum) {
+    unsigned value = 0;
+    const auto end = input.data() + input.size();
+    const auto [ptr, error] = std::from_chars(input.data(), end, value);
+    if (ptr != end || error != std::errc{} || value > maximum) throw std::invalid_argument("Invalid numeric option");
+    return value;
+}
+
+void run(Database& database, unsigned port, unsigned count) {
+    Socket listener(::socket(AF_INET, SOCK_STREAM, 0));
+    if (listener.get() < 0) fail("create TCP listener");
+    const int reuse = 1;
+    if (::setsockopt(listener.get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0 ||
+        ::fcntl(listener.get(), F_SETFL, O_NONBLOCK) != 0 ||
+        ::fcntl(listener.get(), F_SETFD, FD_CLOEXEC) != 0) fail("configure TCP listener");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(listener.get(), 64) != 0) fail("bind or listen on loopback");
+    socklen_t length = sizeof(address);
+    if (::getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &length) != 0) fail("get listener port");
+
+    int pipe_fds[2];
+    if (::pipe(pipe_fds) != 0) fail("create shutdown pipe");
+    Socket pipe_read(pipe_fds[0]), pipe_write(pipe_fds[1]);
+    if (::fcntl(pipe_write.get(), F_SETFL, O_NONBLOCK) != 0) fail("configure shutdown pipe");
+    signal_fd = pipe_write.get();
+    struct sigaction handler {};
+    handler.sa_handler = signal_handler;
+    sigemptyset(&handler.sa_mask);
+    if (::sigaction(SIGTERM, &handler, nullptr) != 0 || ::sigaction(SIGINT, &handler, nullptr) != 0) {
+        fail("install shutdown signal handlers");
+    }
+    Telemetry telemetry;
+    Workers workers(database, telemetry, count);
+    std::cout << "READY " << ntohs(address.sin_port) << std::endl;
+    pollfd sockets[] = {{listener.get(), POLLIN, 0}, {pipe_read.get(), POLLIN, 0}};
+    for (;;) {
+        if (::poll(sockets, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            fail("wait for TCP connections");
+        }
+        if (sockets[1].revents) break;
+        if (!(sockets[0].revents & POLLIN)) throw std::runtime_error("TCP listener unavailable");
+        const int fd = ::accept(listener.get(), nullptr, nullptr);
+        if (fd < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) continue;
+            fail("accept TCP connection");
+        }
+        workers.accept(Socket(fd));
+    }
+    signal_fd = -1;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc < 2 || argc > 4) throw std::invalid_argument("Usage: stratadb_server DATABASE [PORT [WORKERS]]");
+        const auto port = argc >= 3 ? number(argv[2], 65535) : 7432;
+        const auto workers = argc == 4 ? number(argv[3], 64) : 8;
+        if (workers == 0) throw std::invalid_argument("At least one worker is required");
+        Database database(argv[1]);
+        run(database, port, workers);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

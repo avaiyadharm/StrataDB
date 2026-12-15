@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <random>
 #include <string_view>
 
 namespace stratadb::storage {
@@ -85,8 +86,22 @@ Page Page::create(PageId id, PageType type, HeapOwner owner) {
 Page Page::metadata(FileFormat format) {
     auto page = create(0, PageType::metadata);
     write(page.image_, 40, static_cast<std::uint32_t>(format));
-    if (format == FileFormat::relational) write(page.image_, 48, catalog_owner);
+    if (format != FileFormat::storage) write(page.image_, 48, catalog_owner);
+    if (format == FileFormat::transactional) {
+        std::random_device random;
+        for (std::size_t offset = 52; offset < 68; offset += 4) {
+            write(page.image_, offset, static_cast<std::uint32_t>(random()));
+        }
+        if (all_zero(std::span(page.image_).subspan(52, 16))) page.image_[52] = std::byte{1};
+    }
     return page;
+}
+
+DatabaseIdentity Page::database_identity() const {
+    if (file_format() != FileFormat::transactional) throw std::logic_error("No transactional database ID");
+    DatabaseIdentity identity{};
+    std::ranges::copy(std::span(image_).subspan(52, identity.size()), identity.begin());
+    return identity;
 }
 
 HeapOwner Page::heap_owner() const { return read<HeapOwner>(image_, 28); }
@@ -234,9 +249,12 @@ void Page::validate() const {
             !has_magic(bytes.subspan(32), file_magic) || read<std::uint32_t>(bytes, 44) != page_size) {
             throw CorruptionError("Invalid database metadata");
         }
-        if ((file_format() == FileFormat::storage && all_zero(bytes.subspan(48))) ||
-            (file_format() == FileFormat::relational && read<HeapOwner>(bytes, 48) == catalog_owner &&
-             all_zero(bytes.subspan(52)))) return;
+        if (file_format() == FileFormat::storage && all_zero(bytes.subspan(48))) return;
+        if (read<HeapOwner>(bytes, 48) == catalog_owner) {
+            if (file_format() == FileFormat::relational && all_zero(bytes.subspan(52))) return;
+            if (file_format() == FileFormat::transactional && !all_zero(bytes.subspan(52, 16)) &&
+                all_zero(bytes.subspan(68))) return;
+        }
         throw CorruptionError("Invalid or unsupported database format");
     }
     if (type() == PageType::free) {

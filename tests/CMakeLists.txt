@@ -41,3 +41,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME relational.sql_differential
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/sql_differential.py" $<TARGET_FILE:stratadb_sql>)
 endif()
+
+add_executable(stratadb_transaction_tests transaction_tests.cpp)
+target_link_libraries(stratadb_transaction_tests PRIVATE stratadb_storage)
+stratadb_compiler_options(stratadb_transaction_tests)
+foreach(test sql recovery structural failures compatibility)
+    add_test(NAME transactions.${test} COMMAND stratadb_transaction_tests ${test})
+endforeach()

@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <string_view>
 #include <sys/types.h>
 
 namespace stratadb::storage {
@@ -18,6 +19,7 @@ public:
     virtual ssize_t read(int fd, std::span<std::byte> bytes, off_t offset);
     virtual ssize_t write(int fd, std::span<const std::byte> bytes, off_t offset);
     virtual int sync(int fd);
+    virtual void transaction_event(std::string_view event);
 };
 
 class DiskManager {
@@ -38,11 +40,16 @@ public:
     void write(const Page& page);
     void deallocate(PageId id);
     void sync() const;
+    void begin();
+    void commit();
+    void rollback();
     void require_writable() const;
+    void require_page_edit() const;
     bool owns(const Page& page) const;
 
 private:
     PageImage read_image(PageId id) const;
+    void load_directory();
     void write_image(PageId id, const PageImage& image);
     void require_page(PageId id) const;
     Page bind(Page page) const;
@@ -58,6 +65,11 @@ private:
     std::set<PageId> free_pages_;
     std::map<HeapOwner, std::set<PageId>> heap_directory_;
     FileFormat format_;
+    std::filesystem::path path_;
+    DatabaseIdentity database_id_{};
+    std::map<PageId, PageImage> overlay_;
+    std::uint64_t committed_pages_ = 0;
+    bool active_ = false;
 };
 
 }  // namespace stratadb::storage

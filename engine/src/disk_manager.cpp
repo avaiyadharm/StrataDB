@@ -1,5 +1,7 @@
 #include "stratadb/storage/disk_manager.hpp"
 
+#include "redo_log.hpp"
+
 #include <cerrno>
 #include <fcntl.h>
 #include <limits>
@@ -33,9 +35,12 @@ ssize_t DiskIo::write(int fd, std::span<const std::byte> bytes, off_t offset) {
 
 int DiskIo::sync(int fd) { return ::fsync(fd); }
 
+void DiskIo::transaction_event(std::string_view) {}
+
 DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io, FileFormat format)
     : io_(io ? std::move(io) : std::make_shared<DiskIo>()), format_(format) {
-    if (format_ != FileFormat::storage && format_ != FileFormat::relational) {
+    if (format_ != FileFormat::storage && format_ != FileFormat::relational &&
+        format_ != FileFormat::transactional) {
         throw std::invalid_argument("Invalid database format option");
     }
     constexpr int flags = O_RDWR | O_CLOEXEC | O_NONBLOCK;
@@ -62,13 +67,31 @@ DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<Disk
         if (::fstat(fd_, &status) == -1) {
             fail_io("stat locked database");
         }
+        if (format_ == FileFormat::transactional) {
+            if (status.st_nlink != 1) throw std::invalid_argument("Transactional files cannot have hard links");
+            path_ = std::filesystem::canonical(path);
+        }
         if (created && status.st_size == 0) {
-            write_image(0, Page::metadata(format_).encode());
+            const auto metadata = Page::metadata(format_);
+            write_image(0, metadata.encode());
             page_count_ = 1;
             sync();
+            if (format_ == FileFormat::transactional) {
+                database_id_ = metadata.database_identity();
+                recover_redo(path_, fd_, *io_, database_id_);
+            }
             return;
         }
 
+        if (format_ == FileFormat::transactional && status.st_size >= static_cast<off_t>(page_size)) {
+            const auto metadata = Page::decode(read_image(0), 0);
+            if (metadata.file_format() != format_) {
+                throw std::invalid_argument("Transactional API requires a format 3 file");
+            }
+            database_id_ = metadata.database_identity();
+            recover_redo(path_, fd_, *io_, database_id_);
+            if (::fstat(fd_, &status) != 0) fail_io("stat recovered database");
+        }
         if (status.st_size < static_cast<off_t>(page_size) ||
             status.st_size % static_cast<off_t>(page_size) != 0) {
             throw CorruptionError("Invalid database file length");
@@ -80,21 +103,60 @@ DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<Disk
         if (read(0).file_format() != format_) {
             throw std::invalid_argument("Database format mismatch. Use the matching storage API");
         }
-        for (std::uint64_t index = 1; index < page_count_; ++index) {
-            const auto id = static_cast<PageId>(index);
-            const auto page = read(id);
-            if (page.type() == PageType::free) free_pages_.insert(id);
-            if (page.type() == PageType::heap) {
-                if ((page.heap_owner() == 0) != (format_ == FileFormat::storage)) {
-                    throw CorruptionError("Heap owner incompatible with file format");
-                }
-                heap_directory_[page.heap_owner()].insert(id);
-            }
-        }
+        load_directory();
     } catch (...) {
         ::close(fd_);
         throw;
     }
+}
+
+void DiskManager::load_directory() {
+    free_pages_.clear();
+    heap_directory_.clear();
+    for (std::uint64_t index = 1; index < page_count_; ++index) {
+        const auto id = static_cast<PageId>(index);
+        const auto page = read(id);
+        if (page.type() == PageType::free) free_pages_.insert(id);
+        if (page.type() == PageType::heap) {
+            if ((page.heap_owner() == 0) != (format_ == FileFormat::storage)) {
+                throw CorruptionError("Heap owner incompatible with file format");
+            }
+            heap_directory_[page.heap_owner()].insert(id);
+        }
+    }
+}
+
+void DiskManager::begin() {
+    require_writable();
+    if (format_ != FileFormat::transactional || active_) {
+        throw std::logic_error("Cannot begin storage transaction");
+    }
+    committed_pages_ = page_count_;
+    active_ = true;
+}
+
+void DiskManager::commit() {
+    require_writable();
+    if (!active_) throw std::logic_error("No storage transaction to commit");
+    try {
+        commit_redo(path_, fd_, *io_, database_id_, committed_pages_, page_count_, overlay_);
+    } catch (...) {
+        poisoned_ = true;
+        throw;
+    }
+    overlay_.clear();
+    active_ = false;
+}
+
+void DiskManager::rollback() {
+    require_writable();
+    if (!active_) throw std::logic_error("No storage transaction to roll back");
+    overlay_.clear();
+    active_ = false;
+    page_count_ = committed_pages_;
+    identity_ = std::make_shared<int>(0);
+    generations_.clear();
+    load_directory();
 }
 
 DiskManager::~DiskManager() { ::close(fd_); }
@@ -106,6 +168,10 @@ void DiskManager::require_page(PageId id) const {
 }
 
 PageImage DiskManager::read_image(PageId id) const {
+    if (active_) {
+        const auto found = overlay_.find(id);
+        if (found != overlay_.end()) return found->second;
+    }
     PageImage image{};
     std::size_t done = 0;
     while (done < image.size()) {
@@ -126,6 +192,16 @@ PageImage DiskManager::read_image(PageId id) const {
 
 void DiskManager::write_image(PageId id, const PageImage& image) {
     require_writable();
+    if (active_) {
+        if (overlay_.size() >= max_transaction_pages && !overlay_.contains(id)) {
+            throw std::length_error("Transaction exceeds the page overlay limit");
+        }
+        overlay_.insert_or_assign(id, image);
+        return;
+    }
+    if (format_ == FileFormat::transactional && id != 0) {
+        throw std::logic_error("Transactional page writes require an active transaction");
+    }
     try {
         std::size_t done = 0;
         while (done < image.size()) {
@@ -150,6 +226,13 @@ void DiskManager::write_image(PageId id, const PageImage& image) {
 void DiskManager::require_writable() const {
     if (poisoned_) {
         throw std::logic_error("Database writes disabled after a failed write or sync");
+    }
+}
+
+void DiskManager::require_page_edit() const {
+    require_writable();
+    if (format_ == FileFormat::transactional && !active_) {
+        throw std::logic_error("Transactional page writes require an active transaction");
     }
 }
 
@@ -194,7 +277,7 @@ Page DiskManager::allocate(PageType type, HeapOwner owner) {
         (type == PageType::heap && (owner == 0) != (format_ == FileFormat::storage))) {
         throw std::invalid_argument("Invalid page type or heap owner");
     }
-    require_writable();
+    require_page_edit();
     const bool reused = !free_pages_.empty();
     if (!reused && page_count_ > std::numeric_limits<PageId>::max()) {
         throw std::length_error("Database is out of page IDs");
@@ -215,6 +298,7 @@ Page DiskManager::allocate(PageType type, HeapOwner owner) {
 }
 
 void DiskManager::write(const Page& page) {
+    require_page_edit();
     require_page(page.id());
     if ((page.type() != PageType::heap && !is_index_page(page.type())) || free_pages_.contains(page.id())) {
         throw std::invalid_argument("Cannot overwrite a metadata or free page");
@@ -226,7 +310,7 @@ void DiskManager::write(const Page& page) {
 }
 
 void DiskManager::deallocate(PageId id) {
-    require_writable();
+    require_page_edit();
     require_page(id);
     if (id == 0 || free_pages_.contains(id)) {
         throw std::invalid_argument("Cannot deallocate metadata or an already free page");
@@ -250,6 +334,8 @@ void DiskManager::deallocate(PageId id) {
 
 void DiskManager::sync() const {
     require_writable();
+    if (active_) throw std::logic_error("Cannot sync an active transaction");
+
     try {
         while (io_->sync(fd_) == -1) {
             if (errno != EINTR) {

@@ -60,8 +60,10 @@ Each leaf entry contains a signed 64-bit key, a 32-bit record page ID, and a 16-
 
 ## Relational database files
 
-The relational format keeps 4096-byte pages and the common checksum. Its metadata page has compatibility version 2 at absolute offset 40 and a 32-bit catalog heap owner at offset 48 with value 1. Offsets 52 onward are reserved and zero. Format 1 metadata keeps offsets 48 onward zero. The raw storage API opens format 1. The relational API opens format 2. An explicit migration is required to move data from one API to the other.
+The relational format keeps 4096-byte pages and the common checksum. Its metadata page has compatibility version 2 at absolute offset 40 and a 32-bit catalog heap owner at offset 48 with value 1. Offsets 52 onward are reserved and zero. Format 1 metadata keeps offsets 48 onward zero. The raw storage API opens format 1. The embedded transactional API opens format 3. Format 2 remains the previous relational format and needs export and reload using compatible software before the transactional API can open its data.
 
 Heap pages use the 32-bit field at absolute offset 28 for a persistent owner. Format 1 heap owners are zero. Format 2 heap owners are positive and non-heap pages have a zero owner field. Offsets 20–27 remain reserved for a page LSN. Compaction and relocation retain each heap page's owner.
 
 Catalog rows use the typed record encoding. The leading fields are a 32-bit kind and a 64-bit positive ID. Table rows (kind 1) append a name and repeated six-field column definitions containing name, type, byte length, nullability, primary-key flag, and unique flag. Column type codes 0 through 4 represent INTEGER, BIGINT, DOUBLE, BOOLEAN, and VARCHAR. Index rows (kind 2) append name, table ID, column name, and index anchor page ID. Retired rows (kind 3) retain only the kind and ID. All IDs fit in the unsigned 32-bit range. ID 1 is reserved for the catalog.
+
+Format 3 retains the relational ownership layout, uses compatibility version 3 at offset 40, and stores a nonzero 16-byte database identifier at offsets 52–67. Offsets 68 onward are zero. The [commit log](WAL_FORMAT.md) validates this identifier before replay. No automatic migration writes to older file formats.

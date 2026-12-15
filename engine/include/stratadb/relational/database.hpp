@@ -3,9 +3,12 @@
 #include "stratadb/storage/record.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
+
+namespace stratadb::storage { class DiskIo; }
 
 namespace stratadb::relational {
 
@@ -58,7 +61,12 @@ struct Plan {
 
 class Database {
 public:
-    explicit Database(const std::filesystem::path& path, std::size_t frames = 64);
+    explicit Database(const std::filesystem::path& path, std::size_t frames = 64,
+                      std::shared_ptr<storage::DiskIo> io = {});
+    void begin();
+    void commit();
+    void rollback();
+    void statement(const std::function<void()>& operation);
     ~Database();
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
@@ -76,7 +84,8 @@ public:
     std::optional<Row> get(RowId id) const;
     std::size_t update(std::string_view table, std::string_view column, Value value,
                        const std::optional<Predicate>& predicate = {},
-                       const std::optional<std::string>& addition_source = {});
+                       const std::optional<std::string>& arithmetic_source = {},
+                       bool subtract = false);
     std::size_t erase(std::string_view table, const std::optional<Predicate>& predicate = {});
     Plan explain(std::string_view table, const std::optional<Predicate>& predicate = {},
                  bool force_scan = false) const;

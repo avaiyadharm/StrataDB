@@ -56,3 +56,5 @@ Raw timing samples and counters are in [storage-operations.csv](../benchmarks/re
 | Dependency-free Debug build | 12/12 through CTest |
 
 The old and new demos both read a heap-only file after it was written by the other binary. Local verification used macOS. Ubuntu coverage for these changes is pending the remote workflow.
+
+The [transaction engineering report](TRANSACTION_REPORT.md) adds paired raw-storage runs and measures durable autocommit and batch commit.

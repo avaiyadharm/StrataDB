@@ -12,6 +12,7 @@
 #include <mutex>
 #include <set>
 #include <utility>
+#include <type_traits>
 
 namespace stratadb::relational {
 namespace {
@@ -100,20 +101,23 @@ Value coerce(const Column& column, const Value& value, bool predicate = false) {
     throw std::invalid_argument("Value out of range or incompatible with " + column.name);
 }
 
-Value add(const Value& lhs, const Value& rhs) {
+Value arithmetic(const Value& lhs, const Value& rhs, bool subtract) {
     if (null(lhs) || null(rhs)) return {};
     if (const auto* number = std::get_if<double>(&lhs)) {
-        const auto sum = *number + std::get<double>(rhs);
-        if (!std::isfinite(sum)) throw std::invalid_argument("DOUBLE addition overflow");
-        return sum;
+        const auto right = std::get<double>(rhs);
+        const auto result = subtract ? *number - right : *number + right;
+        if (!std::isfinite(result)) throw std::invalid_argument("DOUBLE arithmetic overflow");
+        return result;
     }
     const auto a = *key(lhs);
     const auto b = *key(rhs);
-    if ((b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) ||
-        (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b)) {
-        throw std::invalid_argument("Integer addition overflow");
-    }
-    return a + b;
+    const auto high = std::numeric_limits<std::int64_t>::max();
+    const auto low = std::numeric_limits<std::int64_t>::min();
+    const bool overflow = subtract
+        ? (b < 0 && a > high + b) || (b > 0 && a < low + b)
+        : (b > 0 && a > high - b) || (b < 0 && a < low - b);
+    if (overflow) throw std::invalid_argument("Integer arithmetic overflow");
+    return subtract ? a - b : a + b;
 }
 
 Row normalize(const TableInfo& table, Row row) {
@@ -193,14 +197,19 @@ struct Database::Impl {
         std::vector<Index> indexes;
     };
 
-    Impl(const std::filesystem::path& path, std::size_t frames)
+    Impl(const std::filesystem::path& path, std::size_t frames, std::shared_ptr<DiskIo> io)
         : pool(std::make_shared<buffer::BufferPool>(path, frames, buffer::ReplacementPolicy::lru,
-                                                   nullptr, FileFormat::relational)),
-          catalog(pool, catalog_owner) {
+                                                   std::move(io), FileFormat::transactional)) {
+        load_catalog();
+    }
+
+    void load_catalog() {
+        catalog = std::make_unique<HeapFile>(pool, catalog_owner);
+        next_id = catalog_owner + 1;
         std::vector<std::pair<RecordId, Row>> pending;
         std::set<std::uint32_t> ids;
         try {
-            catalog.for_each([&](HeapRecord record) {
+            catalog->for_each([&](HeapRecord record) {
                 auto fields = decode_record(record.payload);
                 const auto kind = std::get<std::int32_t>(fields.at(0));
                 const auto id = unsigned_field(fields.at(1));
@@ -415,41 +424,115 @@ struct Database::Impl {
         const auto& column = table.info.columns[col].name;
         const auto bytes = encode_record(Row{index_kind, static_cast<std::int64_t>(id), name,
             static_cast<std::int64_t>(table.info.id), column, static_cast<std::int64_t>(tree->anchor())});
-        const auto row = catalog.insert(bytes);
+        const auto row = catalog->insert(bytes);
         table.indexes.push_back({{id, std::move(name), column}, col, row, std::move(tree)});
     }
 
     void retire(RecordId row, std::uint32_t id) {
-        if (!catalog.update(row, encode_record(Row{retired_kind, static_cast<std::int64_t>(id)}))) {
+        if (!catalog->update(row, encode_record(Row{retired_kind, static_cast<std::int64_t>(id)}))) {
             throw CorruptionError("Missing catalog row");
         }
     }
 
-    void require_open() const {
-        if (poisoned) throw std::logic_error("Database handle unavailable after failed mutation");
+    static const std::shared_ptr<const void>& thread_owner() {
+        static thread_local const std::shared_ptr<const void> identity = std::make_shared<int>(0);
+        return identity;
     }
 
-    template<class Operation>
-    decltype(auto) mutate(Operation&& operation) {
+    void require_open() const {
+        if (poisoned) throw std::logic_error("Database must be reopened after a commit or recovery failure");
+        if (owner && owner != thread_owner()) {
+            throw std::logic_error("Database transaction is owned by another thread");
+        }
+    }
+
+    void begin() {
+        require_open();
+        if (owner) throw std::logic_error("Transaction already active");
+        const auto& identity = thread_owner();
+        pool->begin();
+        owner = identity;
+    }
+
+    void commit() {
+        require_open();
+        if (!owner) throw std::logic_error("No active transaction");
         try {
-            return operation();
+            pool->commit();
+            owner.reset();
         } catch (...) {
             poisoned = true;
             throw;
         }
     }
 
+    void rollback() {
+        require_open();
+        if (!owner) throw std::logic_error("No active transaction");
+        try {
+            tables.clear();
+            catalog.reset();
+            pool->rollback();
+            load_catalog();
+            owner.reset();
+        } catch (...) {
+            poisoned = true;
+            throw;
+        }
+    }
+
+    template<class Operation>
+    auto mutate(Operation&& operation) {
+        const bool automatic = !owner;
+        if (automatic) begin();
+        try {
+            if constexpr (std::is_void_v<std::invoke_result_t<Operation>>) {
+                operation();
+                if (automatic) commit();
+            } else {
+                auto result = operation();
+                if (automatic) commit();
+                return result;
+            }
+        } catch (...) {
+            if (owner && !poisoned) rollback();
+            throw;
+        }
+    }
+
     std::shared_ptr<buffer::BufferPool> pool;
-    HeapFile catalog;
+    std::unique_ptr<HeapFile> catalog;
     std::map<std::string, Table, std::less<>> tables;
-    std::mutex mutex;
+    std::recursive_mutex mutex;
+    std::shared_ptr<const void> owner;
     std::uint64_t next_id = catalog_owner + 1;
     bool poisoned = false;
 };
 
-Database::Database(const std::filesystem::path& path, std::size_t frames)
-    : impl_(std::make_unique<Impl>(path, frames)) {}
+Database::Database(const std::filesystem::path& path, std::size_t frames, std::shared_ptr<DiskIo> io)
+    : impl_(std::make_unique<Impl>(path, frames, std::move(io))) {}
 Database::~Database() = default;
+
+void Database::begin() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->begin();
+}
+
+void Database::commit() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->commit();
+}
+
+void Database::rollback() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->rollback();
+}
+
+void Database::statement(const std::function<void()>& operation) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open();
+    impl_->mutate(operation);
+}
 
 TableId Database::create_table(std::string name, std::vector<Column> columns) {
     check_name(name);
@@ -461,7 +544,7 @@ TableId Database::create_table(std::string name, std::vector<Column> columns) {
     TableInfo info{id, name, std::move(columns)};
     auto bytes = table_entry(info);
     return impl_->mutate([&] {
-        const auto row = impl_->catalog.insert(bytes);
+        const auto row = impl_->catalog->insert(bytes);
         const auto inserted = impl_->tables.emplace(std::move(name), Impl::Table{std::move(info), row,
             std::make_unique<HeapFile>(impl_->pool, id), {}}).first;
         auto& table = inserted->second;
@@ -584,17 +667,17 @@ std::optional<Row> Database::get(RowId id) const {
 
 std::size_t Database::update(std::string_view name, std::string_view column, Value value,
                              const std::optional<Predicate>& predicate,
-                             const std::optional<std::string>& addition_source) {
+                             const std::optional<std::string>& arithmetic_source, bool subtract) {
     std::lock_guard lock(impl_->mutex);
     impl_->require_open();
     auto& table = impl_->by_name(name);
     const auto col = column_number(table.info, column);
     std::optional<std::size_t> source;
-    if (addition_source) {
-        source = column_number(table.info, *addition_source);
+    if (arithmetic_source) {
+        source = column_number(table.info, *arithmetic_source);
         const auto& input = table.info.columns[*source];
         if (!integer_type(input.type) && input.type != Type::real) {
-            throw std::invalid_argument("Addition requires a numeric column");
+            throw std::invalid_argument("Arithmetic requires a numeric column");
         }
         value = coerce(input, value, true);
     } else {
@@ -606,7 +689,7 @@ std::size_t Database::update(std::string_view name, std::string_view column, Val
     std::map<RecordId, Bytes> encoded;
     Impl::visit(table, condition, Impl::choose(table, condition), [&](RecordId id, Row row) {
         originals.emplace(id, row);
-        row[col] = source ? coerce(table.info.columns[col], add(row[*source], value)) : value;
+        row[col] = source ? coerce(table.info.columns[col], arithmetic(row[*source], value, subtract)) : value;
         encoded.emplace(id, encode_record(row));
         changes.emplace(id, std::move(row));
     });
@@ -680,6 +763,12 @@ void Database::validate() const {
 void Database::sync() {
     std::lock_guard lock(impl_->mutex);
     impl_->require_open();
-    impl_->mutate([&] { impl_->pool->sync(); });
+    if (impl_->owner) throw std::logic_error("SYNC requires no active transaction");
+    try {
+        impl_->pool->sync();
+    } catch (...) {
+        impl_->poisoned = true;
+        throw;
+    }
 }
 }  // namespace stratadb::relational

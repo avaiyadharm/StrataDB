@@ -20,7 +20,7 @@ The catalog uses reserved owner ID 1 and the existing binary record codec. Its t
 
 Table-owned heap pages are self-identifying. A per-table linked page chain would reduce the work needed to reconstruct the directory, but allocation would also have to persist changes to the links. The ownership directory avoids link maintenance and makes it straightforward to reject cross-table forwarding. A row identifier combines the table ID and physical page and slot. Dropping a table returns its heap and index pages to the allocator. The table ID is retired, so an old row identifier cannot resolve after physical page reuse.
 
-A database mutex serializes each C++ API operation. The SQL shell executes statements serially. Clients sharing one database handle should serialize calls to the SQL statement interface, which can make several API calls while binding. The existing disk manager and page guards retain their locking rules.
+A database mutex serializes a whole SQL statement, including binding and execution. An active explicit transaction reserves the database for its owner thread. C++ callers can use the statement wrapper to group related API calls. The existing disk manager and page guards retain their locking rules.
 
 ## Constraints and index maintenance
 
@@ -34,8 +34,6 @@ SQL input is tokenized with byte positions and parsed into a typed statement. Bi
 
 For example, in `SELECT name FROM students WHERE id = 100`, the primary-key index provides matching record IDs. The table heap resolves each ID through the shared buffer pool, follows a relocation if present, decodes the record, and projects `name`. A point lookup traverses the height of the B+ Tree and any matching leaf span. A sequential scan tests each row and uses bounded scan state. The public result collects selected rows in memory. The planner uses rules and has no cost model.
 
-## Durability boundary and recovery design
+## Durability boundary
 
-The embedded engine offers explicit `sync()` and synchronized close in the shell. A physical failure during a compound mutation poisons the handle. A subsequent reopen may reject an inconsistent file. Constraint failures discovered before mutation leave the database usable.
-
-A future write-ahead log must put the record describing a page change on durable storage before that page is flushed. Recovery needs a durable commit marker and a single transaction boundary covering the catalog, allocation, heap, and index. An initial recovery design should evaluate before and after page images, page LSNs, ordered redo and undo, and exclusive ownership by a single writer. With a steal buffer policy, an uncommitted dirty page can reach disk and requires undo. With no-force commit, committed updates can remain buffered and require redo. Crash tests should kill an isolated writer at log append, log sync, data flush, and checkpoint boundaries and verify both heap and index contents across restart. WAL, transactional DDL, and crash recovery remain unimplemented.
+The embedded API uses [serialized transactions](TRANSACTIONS.md). The physical write boundary covers allocation, heap records, the catalog, and index pages. The [commit log format](WAL_FORMAT.md) describes startup replay and checkpoint ordering.

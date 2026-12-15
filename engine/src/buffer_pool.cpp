@@ -160,7 +160,7 @@ const Page& WritePageGuard::page() const {
 Page& WritePageGuard::dirty_page() {
     if (!pin_) throw std::logic_error("Write page guard is empty");
     std::lock_guard lock(pin_.state_->mutex);
-    pin_.state_->disk.require_writable();
+    pin_.state_->disk.require_page_edit();
     auto& frame = pin_.state_->frames[pin_.frame_];
     frame.dirty = true;
     return *frame.page;
@@ -185,7 +185,7 @@ void WritePageGuard::set_index_payload(std::span<const std::byte> payload) {
 void WritePageGuard::overwrite(const Page& replacement) {
     const auto& current = page();
     std::lock_guard lock(pin_.state_->mutex);
-    pin_.state_->disk.require_writable();
+    pin_.state_->disk.require_page_edit();
     if (replacement.id() != current.id() || replacement.type() != current.type() ||
         !pin_.state_->disk.owns(replacement)) {
         throw std::invalid_argument("Cannot overwrite a frame with a foreign or stale page");
@@ -293,6 +293,36 @@ void BufferPool::sync() {
     std::lock_guard lock(state_->mutex);
     state_->flush_all();
     state_->disk.sync();
+}
+
+void BufferPool::begin() {
+    std::lock_guard lock(state_->mutex);
+    state_->disk.begin();
+}
+
+void BufferPool::commit() {
+    std::lock_guard lock(state_->mutex);
+    state_->flush_all();
+    state_->disk.commit();
+}
+
+void BufferPool::rollback() {
+    auto& state = *state_;
+    std::lock_guard lock(state.mutex);
+    if (std::ranges::any_of(state.frames, [](const auto& frame) { return frame.pins != 0; })) {
+        throw std::logic_error("Cannot roll back with active page guards");
+    }
+    state.disk.rollback();
+    state.resident.clear();
+    state.free_frames.clear();
+    state.hand = 0;
+    for (std::size_t i = 0; i < state.frames.size(); ++i) {
+        auto& frame = state.frames[i];
+        frame.page.reset();
+        frame.dirty = false;
+        frame.referenced = false;
+        state.free_frames.push_back(state.frames.size() - i - 1);
+    }
 }
 
 std::uint64_t BufferPool::page_count() const {

@@ -51,7 +51,7 @@ public:
             }
             throw SqlError(start, "Unterminated string literal");
         }
-        if (digit(first) || (first == '-' && digit(peek()))) {
+        if (digit(first)) {
             while (digit(peek())) ++cursor_;
             if (peek() == '.') {
                 ++cursor_;
@@ -65,7 +65,7 @@ public:
             }
             return {TokenKind::number, start, std::string(input_.substr(start, cursor_ - start))};
         }
-        if (std::string_view("(),;*=<>!+").find(first) != std::string_view::npos) {
+        if (std::string_view("(),;*=<>!+-").find(first) != std::string_view::npos) {
             if ((first == '<' && (peek() == '>' || peek() == '=')) ||
                 ((first == '>' || first == '!') && peek() == '=')) ++cursor_;
             return {TokenKind::symbol, start, std::string(input_.substr(start, cursor_ - start))};
@@ -80,7 +80,7 @@ private:
 };
 
 enum class Command { create_table, drop_table, create_index, drop_index, insert, select,
-                     update, erase, explain, sync, show_tables, show_indexes, describe };
+                     update, erase, explain, sync, show_tables, show_indexes, describe, begin, commit, rollback };
 
 struct Statement {
     explicit Statement(Command command) : command(command) {}
@@ -88,7 +88,8 @@ struct Statement {
     std::string table;
     std::string index;
     std::string column;
-    std::optional<std::string> addition_source;
+    std::optional<std::string> arithmetic_source;
+    bool subtract = false;
     std::vector<Column> schema;
     std::vector<std::string> projection;
     std::vector<Row> rows;
@@ -139,8 +140,9 @@ private:
             advance();
             return text;
         }
+        const bool negative = take("-");
         if (token_.kind != TokenKind::number) fail("Expected literal");
-        const auto& text = token_.text;
+        const auto text = negative ? "-" + token_.text : token_.text;
         if (text.find_first_of(".eE") == std::string::npos) {
             std::int64_t value{};
             const auto end = text.data() + text.size();
@@ -220,6 +222,9 @@ private:
 
     Statement command() {
         if (take("sync")) return Statement(Command::sync);
+        if (take("begin")) return Statement(Command::begin);
+        if (take("commit")) return Statement(Command::commit);
+        if (take("rollback")) return Statement(Command::rollback);
         if (take("show")) {
             if (take("tables")) return Statement(Command::show_tables);
             expect("indexes");
@@ -294,8 +299,9 @@ private:
             expect("=");
             if (token_.kind == TokenKind::word && token_.text != "null" &&
                 token_.text != "true" && token_.text != "false") {
-                result.addition_source = identifier();
-                expect("+");
+                result.arithmetic_source = identifier();
+                result.subtract = take("-");
+                if (!result.subtract) expect("+");
             }
             result.value = literal();
             result.where = where();
@@ -347,61 +353,77 @@ void bind_insert(Database& database, Statement& statement) {
 }  // namespace
 
 SqlResult execute_sql(Database& database, std::string_view sql, bool force_scan) {
-    if (sql.size() > 1024 * 1024) throw SqlError(0, "Statement exceeds 1 MiB");
-    auto command = Parser(sql).parse();
-    SqlResult result;
-    switch (command.command) {
-    case Command::create_table:
-        database.create_table(std::move(command.table), std::move(command.schema));
-        break;
-    case Command::drop_table: database.drop_table(command.table); break;
-    case Command::create_index:
-        database.create_index(std::move(command.index), command.table, command.column);
-        break;
-    case Command::drop_index: database.drop_index(command.index); break;
-    case Command::insert:
-        bind_insert(database, command);
-        result.affected = database.insert(command.table, std::move(command.rows)).size();
-        break;
-    case Command::update:
-        result.affected = database.update(command.table, command.column, std::move(command.value), command.where,
-                                          command.addition_source);
-        break;
-    case Command::erase: result.affected = database.erase(command.table, command.where); break;
-    case Command::select:
-    case Command::explain: {
-        const auto schema = database.table(command.table);
-        for (const auto& name : command.projection) {
-            if (std::ranges::find(schema.columns, name, &Column::name) == schema.columns.end()) {
-                throw std::invalid_argument("Unknown column " + name);
-            }
+    Statement command = [&] {
+        try {
+            if (sql.size() > 1024 * 1024) throw SqlError(0, "Statement exceeds 1 MiB");
+            return Parser(sql).parse();
+        } catch (...) {
+            database.statement([] { throw; });
+            throw;
         }
-        if (command.command == Command::explain) {
-            result.plan = database.explain(command.table, command.where, force_scan);
+    }();
+    if (command.command == Command::begin) { database.begin(); return {}; }
+    if (command.command == Command::commit) { database.commit(); return {}; }
+    if (command.command == Command::rollback) { database.rollback(); return {}; }
+    if (command.command == Command::sync) { database.sync(); return {}; }
+    SqlResult result;
+    database.statement([&] {
+        switch (command.command) {
+        case Command::create_table:
+            database.create_table(std::move(command.table), std::move(command.schema));
+            break;
+        case Command::drop_table: database.drop_table(command.table); break;
+        case Command::create_index:
+            database.create_index(std::move(command.index), command.table, command.column);
+            break;
+        case Command::drop_index: database.drop_index(command.index); break;
+        case Command::insert:
+            bind_insert(database, command);
+            result.affected = database.insert(command.table, std::move(command.rows)).size();
+            break;
+        case Command::update:
+            result.affected = database.update(command.table, command.column, std::move(command.value), command.where,
+                                              command.arithmetic_source, command.subtract);
+            break;
+        case Command::erase: result.affected = database.erase(command.table, command.where); break;
+        case Command::select:
+        case Command::explain: {
+            const auto schema = database.table(command.table);
+            for (const auto& name : command.projection) {
+                if (std::ranges::find(schema.columns, name, &Column::name) == schema.columns.end()) {
+                    throw std::invalid_argument("Unknown column " + name);
+                }
+            }
+            if (command.command == Command::explain) {
+                result.plan = database.explain(command.table, command.where, force_scan);
+                break;
+            }
+            result.columns = command.projection;
+            if (result.columns.empty()) for (const auto& column : schema.columns) result.columns.push_back(column.name);
+            result.rows = database.select(command.table, command.projection, command.where, force_scan);
             break;
         }
-        result.columns = command.projection;
-        if (result.columns.empty()) for (const auto& column : schema.columns) result.columns.push_back(column.name);
-        result.rows = database.select(command.table, command.projection, command.where, force_scan);
-        break;
-    }
-    case Command::show_tables:
-        result.columns = {"table"};
-        for (const auto& table : database.tables()) result.rows.push_back({table.name});
-        break;
-    case Command::show_indexes:
-        result.columns = {"index", "column"};
-        for (const auto& idx : database.indexes(command.table)) result.rows.push_back({idx.name, idx.column});
-        break;
-    case Command::describe:
-        result.columns = {"column", "type", "length", "nullable", "primary", "unique"};
-        for (const auto& col : database.table(command.table).columns) {
-            result.rows.push_back({col.name, type_name(col.type), static_cast<std::int64_t>(col.length),
-                                   col.nullable, col.primary, col.unique});
+        case Command::show_tables:
+            result.columns = {"table"};
+            for (const auto& table : database.tables()) result.rows.push_back({table.name});
+            break;
+        case Command::show_indexes:
+            result.columns = {"index", "column"};
+            for (const auto& idx : database.indexes(command.table)) result.rows.push_back({idx.name, idx.column});
+            break;
+        case Command::describe:
+            result.columns = {"column", "type", "length", "nullable", "primary", "unique"};
+            for (const auto& col : database.table(command.table).columns) {
+                result.rows.push_back({col.name, type_name(col.type), static_cast<std::int64_t>(col.length),
+                                       col.nullable, col.primary, col.unique});
+            }
+            break;
+        case Command::sync:
+        case Command::begin:
+        case Command::commit:
+        case Command::rollback: throw std::logic_error("Unexpected transaction control statement");
         }
-        break;
-    case Command::sync: database.sync(); break;
-    }
+    });
     return result;
 }
 }  // namespace stratadb::relational

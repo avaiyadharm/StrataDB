@@ -193,12 +193,13 @@ void corruption() {
     {
         using namespace stratadb::buffer;
         auto pool = std::make_shared<BufferPool>(fixture.file(), 8, ReplacementPolicy::lru,
-                                                 nullptr, storage::FileFormat::relational);
+                                                 nullptr, storage::FileFormat::transactional);
         for (storage::PageId id = 1; id < pool->page_count(); ++id) {
             if (pool->page_type(id) != storage::PageType::index_anchor) continue;
             stratadb::index::BPlusTree tree(pool, id);
+            pool->begin();
             require(tree.insert(19, row.record));
-            tree.sync();
+            pool->commit();
             break;
         }
     }
@@ -209,9 +210,10 @@ void corruption() {
     {
         using namespace stratadb::buffer;
         auto pool = std::make_shared<BufferPool>(orphan.file(), 2, ReplacementPolicy::lru,
-                                                 nullptr, storage::FileFormat::relational);
+                                                 nullptr, storage::FileFormat::transactional);
+        pool->begin();
         auto tree = stratadb::index::BPlusTree::create(pool);
-        tree->sync();
+        pool->commit();
     }
     rejects<storage::CorruptionError>([&] { Database corrupt(orphan.file()); });
 }

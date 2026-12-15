@@ -18,10 +18,11 @@ inline constexpr std::size_t max_record_size = page_size - page_header_size - sl
 
 using PageId = std::uint32_t;
 using HeapOwner = std::uint32_t;
-enum class FileFormat : std::uint32_t { storage = 1, relational = 2 };
+enum class FileFormat : std::uint32_t { storage = 1, relational = 2, transactional = 3 };
 inline constexpr HeapOwner catalog_owner = 1;
 using SlotId = std::uint16_t;
 using Bytes = std::vector<std::byte>;
+using DatabaseIdentity = std::array<std::byte, 16>;
 using PageImage = std::array<std::byte, page_size>;
 
 enum class PageType : std::uint16_t {
@@ -55,6 +56,7 @@ public:
     PageType type() const;
     HeapOwner heap_owner() const;
     FileFormat file_format() const;
+    DatabaseIdentity database_identity() const;
     std::size_t count() const;
     std::size_t free_space() const;
     PageImage encode() const;

@@ -1,0 +1,10 @@
+run,mode,updates,wall_seconds,updates_per_second
+1,redo_autocommit,200,0.237890,840.72
+1,redo_single_transaction,200,0.015516,12889.76
+1,previous_final_sync,200,0.015892,12584.73
+2,redo_single_transaction,200,0.015892,12584.67
+2,previous_final_sync,200,0.016757,11935.14
+2,redo_autocommit,200,0.240811,830.53
+3,previous_final_sync,200,0.014958,13370.57
+3,redo_autocommit,200,0.236655,845.11
+3,redo_single_transaction,200,0.015761,12689.21

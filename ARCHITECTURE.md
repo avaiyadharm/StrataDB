@@ -12,11 +12,11 @@ StrataDB is a C++20 relational database project. The storage layer exposes a pub
 | B+ Tree | Persists integer-key entries in typed pages. Stores the root in an anchor and links leaves for ordered traversal. |
 | Future relational and distributed layers | Will build on the single-node engine as defined in the roadmap. |
 
-The storage engine uses fixed 4096-byte pages and explicit synchronization. Heap mutations write through the pool, while index pages can remain dirty until eviction or a flush. Full-page checksums detect invalid data on read. Recovery of damaged pages requires a valid copy. Heap updates that outgrow their page leave an address in the original slot and move bytes into an internal slot on another page. The heap validates the address graph on open. Operations touching multiple pages have no crash-atomicity guarantee. A file that reports an I/O error during mutation should be closed and inspected before further writes.
+The storage engine uses fixed 4096-byte pages and explicit synchronization. Heap mutations write through the pool, while index pages can remain dirty until eviction or a flush. Full-page checksums detect invalid data on read. Recovery of damaged pages requires a valid copy. Heap updates that outgrow their page leave an address in the original slot and move bytes into an internal slot on another page. The heap validates the address graph on open. Raw storage operations touching multiple pages use the original synchronization boundary. Embedded relational transactions commit through the physical redo log. A file that reports an I/O error during mutation should be closed and inspected before further writes.
 
 A raw storage pool supports one legacy heap owner and multiple index anchors. A relational file supports the catalog and multiple table heaps through one pool. Each heap serializes access through its owning caller, while each index serializes operations internally. Callers synchronize before relying on persistence. An exclusive advisory lock prevents a second cooperating process from opening the same file. The operating system releases the lock when the file descriptor closes. Raw disk pages can be freed and reused by the disk manager. The heap retains its pages and does not reuse slot IDs, so a deleted record ID cannot refer to a later insertion.
 
-See [embedded relational design](docs/RELATIONAL_DESIGN.md) and the [SQL subset](docs/SQL_GRAMMAR.md).
+See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational design](docs/RELATIONAL_DESIGN.md) and the [SQL subset](docs/SQL_GRAMMAR.md).
 
 ## Roadmap
 
@@ -25,7 +25,7 @@ See [embedded relational design](docs/RELATIONAL_DESIGN.md) and the [SQL subset]
 | Storage engine | POSIX disk I/O, page format, slotted pages, record codec, heap and CI | CRUD across page boundaries, exact record IDs across reopen, and rejection of corrupted files |
 | Buffer pool and indexing | Shared page cache, RAII guards, LRU and CLOCK, persistent integer B+ Tree | Reopen index and compare randomized operations with a reference container |
 | SQL execution | Catalog, SQL parser, planner, execution and EXPLAIN | Execute supported SQL against the custom heap and validate results |
-| Transactions and recovery | Transactions, locking, deadlock handling, WAL and checkpoints | Process crash tests and documented isolation guarantees |
+| Transactions and recovery | Serialized transactions, physical redo and synchronous checkpoints. Concurrent locking and deadlock handling are planned. | Process crash tests and documented isolation guarantees |
 | Server and clients | TCP server, CLI, Python SDK, authentication, gateway and telemetry | End-to-end client workflows and safe frame validation |
 | Replication | Replication, quorum commits, elections and failover | Three-node failure and partition tests |
 | Studio | Studio and live engine visualizations | Browser workflows backed by the engine |

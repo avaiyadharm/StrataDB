@@ -8,6 +8,7 @@ add_library(stratadb_storage STATIC
     src/heap_file.cpp
     src/page.cpp
     src/record.cpp
+    src/redo_log.cpp
     src/sql.cpp
 )
 target_include_directories(stratadb_storage PUBLIC include)

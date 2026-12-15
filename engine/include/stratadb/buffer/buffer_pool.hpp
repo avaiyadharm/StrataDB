@@ -105,6 +105,9 @@ public:
     void flush(storage::PageId id);
     void flush_all();
     void sync();
+    void begin();
+    void commit();
+    void rollback();
     std::uint64_t page_count() const;
     storage::PageType page_type(storage::PageId id) const;
     BufferStats stats() const;

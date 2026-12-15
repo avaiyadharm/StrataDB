@@ -1,0 +1,169 @@
+"use strict";
+const byId = id => document.getElementById(id);
+
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+  };
+  const response = await fetch(path, options);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.code ? `${payload.code} · ${payload.error}` : payload.error);
+  return payload;
+}
+
+function table(columns, rows) {
+  const output = element("table");
+  const header = output.createTHead().insertRow();
+  columns.forEach(column => header.append(element("th", column)));
+  const body = output.createTBody();
+  rows.forEach(row => {
+    const record = body.insertRow();
+    row.forEach(value => record.append(element("td", value === null ? "NULL" : String(value))));
+  });
+  return output;
+}
+
+function signal(target, message, failed = false) {
+  target.replaceChildren(element("p", message, failed ? "error" : "subtle"));
+}
+
+const sql = byId("sql");
+const queryForm = byId("query-form");
+queryForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const status = byId("query-status");
+  const target = byId("results");
+  if (!sql.value.trim()) { sql.focus(); return; }
+  const buttons = queryForm.querySelectorAll("button");
+  buttons.forEach(button => { button.disabled = true; });
+  status.textContent = "Running";
+  signal(target, "Waiting for the SQL server…");
+  try {
+    const data = await api("/api/query", {sql: sql.value, mode: event.submitter.value});
+    if (data.plan) {
+      target.replaceChildren(element("pre", JSON.stringify(data.plan, null, 2)));
+      status.textContent = "Execution plan";
+    } else {
+      target.replaceChildren(table(data.columns, data.rows));
+      if (!data.rows.length) target.append(element("p", "No matching rows.", "subtle"));
+      status.textContent = data.truncated ? `First ${data.rows.length} rows` : `${data.rows.length} rows`;
+    }
+  } catch (error) {
+    status.textContent = "Query failed";
+    signal(target, error.message, true);
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+});
+sql.addEventListener("keydown", event => {
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    const run = queryForm.querySelector(".primary");
+    if (!run.disabled) queryForm.requestSubmit(run);
+  }
+});
+
+async function schema(name) {
+  byId("schema-name").textContent = name;
+  const target = byId("schema");
+  signal(target, "Loading schema…");
+  try {
+    const {schema: fields, indexes} = await api(`/api/catalog?table=${encodeURIComponent(name)}`);
+    if (byId("schema-name").textContent !== name) return;
+    target.replaceChildren(table(fields.columns, fields.rows), element("h3", "Indexes"));
+    if (indexes.rows.length) target.append(table(indexes.columns, indexes.rows));
+    else target.append(element("p", "No indexes."));
+  } catch (error) {
+    if (byId("schema-name").textContent === name) signal(target, error.message, true);
+  }
+}
+
+async function catalog() {
+  const target = byId("tables");
+  signal(target, "Loading tables…");
+  try {
+    const data = await api("/api/catalog");
+    target.replaceChildren();
+    for (const name of data.tables) {
+      const button = element("button", name);
+      button.addEventListener("click", () => schema(name));
+      target.append(button);
+    }
+    if (!data.tables.length) signal(target, "No tables in the configured database.");
+    if (data.truncated) target.append(element("p", "Showing first 100 tables."));
+  } catch (error) { signal(target, error.message, true); }
+}
+
+async function cluster() {
+  const target = byId("nodes");
+  const choices = byId("replica-port");
+  const selected = choices.value;
+  signal(target, "Contacting replicas…");
+  try {
+    const data = await api("/api/cluster");
+    target.replaceChildren();
+    choices.replaceChildren();
+    if (!data.nodes.length) signal(target, "No replica client endpoints configured.");
+    for (const node of data.nodes) {
+      const box = element("article", undefined, "panel node");
+      if (node.status) {
+        const status = node.status;
+        const title = element("h2", `Node ${status.replica.node_id}`);
+        title.append(element("span", status.role, "tag"));
+        box.append(title);
+        const metrics = element("dl");
+        for (const [label, value] of [
+          ["Term", status.replica.term], ["Leader", status.replica.leader_id ?? "Unknown"],
+          ["Last log", status.last_log_index], ["Commit", status.commit_index],
+          ["Applied", status.replica.index], ["Elections", status.elections],
+          ["Heartbeats sent", status.heartbeats], ["Dropped datagrams", status.dropped_datagrams],
+          ...status.peers.map(peer => [`Peer ${peer.node_id} · next/match`, `${peer.next_index}/${peer.match_index}`])
+        ]) metrics.append(element("dt", label), element("dd", String(value)));
+        box.append(metrics);
+        const option = element("option", `Node ${status.replica.node_id}`);
+        option.value = node.port;
+        choices.append(option);
+      } else {
+        box.append(element("h2", `Port ${node.port}`), element("p", "Unavailable", "error"));
+      }
+      target.append(box);
+    }
+    if ([...choices.options].some(option => option.value === selected)) choices.value = selected;
+  } catch (error) { signal(target, error.message, true); }
+}
+byId("replica-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const target = byId("replica-rows");
+  signal(target, "Reading replica…");
+  const params = new URLSearchParams({
+    port: byId("replica-port").value, table: byId("replica-table").value, consistency: byId("consistency").value
+  });
+  try {
+    const data = await api(`/api/replica/rows?${params}`);
+    const mode = data.consistency === "quorum" ? "Quorum confirmed" : "Local · may be stale";
+    target.replaceChildren(element("p", `${mode} · node ${data.replica.node_id} · term ${data.replica.term} · applied ${data.replica.index}${data.truncated ? " · first 64 rows" : ""}`),
+      table(["id", "value"], data.rows));
+  } catch (error) { signal(target, error.message, true); }
+});
+
+const views = {query: ["Query"], catalog: ["Catalog", catalog], cluster: ["Replicas", cluster]};
+document.querySelectorAll("nav button").forEach(button => button.addEventListener("click", () => {
+  const section = button.dataset.view;
+  for (const name of Object.keys(views)) byId(`${name}-view`).hidden = name !== section;
+  document.querySelectorAll("nav button").forEach(item => item.removeAttribute("aria-current"));
+  button.setAttribute("aria-current", "page");
+  byId("breadcrumb").textContent = views[section][0];
+  views[section][1]?.();
+}));
+byId("catalog-refresh").addEventListener("click", catalog);
+byId("cluster-refresh").addEventListener("click", cluster);
+api("/api/telemetry").then(() => {
+  byId("connection").textContent = "SQL server connected";
+}).catch(() => { byId("connection").textContent = "SQL server unavailable"; });

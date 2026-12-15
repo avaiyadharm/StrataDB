@@ -5,3 +5,6 @@
 compile_commands.json
 /.cache/clangd/
 __pycache__/
+*.egg-info/
+/sdk/python/build/
+/sdk/python/dist/

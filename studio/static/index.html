@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StrataDB Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <aside class="rail">
+    <div class="identity"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span>StrataDB <small>Studio</small></span></div>
+    <nav aria-label="Workspace">
+      <button data-view="query" aria-current="page"><span aria-hidden="true">›_</span> Query</button>
+      <button data-view="catalog"><span aria-hidden="true">▤</span> Catalog</button>
+      <button data-view="cluster"><span aria-hidden="true">◈</span> Replicas</button>
+    </nav>
+    <div class="mode"><span class="subtle">Connection</span><strong id="connection">Checking SQL server</strong></div>
+  </aside>
+  <main>
+    <header class="bar"><span>Workspace <span aria-hidden="true">/</span> <strong id="breadcrumb">Query</strong></span><span class="mode-label">Local workspace</span></header>
+    <section id="query-view" class="workspace">
+      <div class="title"><div><h1>SQL workspace</h1><p>Run a SELECT or inspect its execution plan.</p></div><span class="tag">Standalone · read only</span></div>
+      <form id="query-form" class="panel">
+        <label for="sql" class="panel-heading">Statement</label>
+        <textarea id="sql" rows="7" spellcheck="false" placeholder="SELECT * FROM table_name LIMIT 25"></textarea>
+        <div class="actions"><button class="primary" type="submit" value="query">Run query</button><button type="submit" value="plan">Explain</button><button type="submit" value="analyze">Explain analyze</button><span class="shortcut">⌘ / Ctrl + Enter</span></div>
+      </form>
+      <section class="panel results"><div class="panel-heading spread">Results <span id="query-status" aria-live="polite">Ready</span></div><div id="results" class="result-content subtle">Query results and plans appear here.</div></section>
+    </section>
+    <section id="catalog-view" class="workspace" hidden>
+      <div class="title"><div><h1>Catalog</h1><p>Inspect committed table schemas and indexes.</p></div><button id="catalog-refresh">Refresh</button></div>
+      <div class="catalog-grid"><section class="panel"><div class="panel-heading">Tables</div><div id="tables" class="result-content"></div></section>
+      <section class="panel"><div class="panel-heading" id="schema-name">Schema and indexes</div><div id="schema" class="result-content subtle">Choose a table.</div></section></div>
+    </section>
+    <section id="cluster-view" class="workspace" hidden>
+      <div class="title"><div><h1>Replicas</h1><p>Inspect live roles, application progress, and replicated rows.</p></div><button id="cluster-refresh">Refresh</button></div>
+      <div id="nodes" class="nodes" aria-live="polite"></div>
+      <section class="panel">
+        <div class="panel-heading">Replicated rows</div>
+        <form id="replica-form" class="actions read-form"><label>Node <select id="replica-port" required></select></label>
+          <label>Table <input id="replica-table" required pattern="[a-z_][a-z_0-9]{0,62}" placeholder="items"></label>
+          <label>Consistency <select id="consistency"><option value="local">Local · may be stale</option><option value="quorum">Quorum confirmed</option></select></label>
+          <button type="submit" class="primary">Read rows</button></form>
+        <div id="replica-rows" class="result-content subtle" aria-live="polite">Select a replica and table.</div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

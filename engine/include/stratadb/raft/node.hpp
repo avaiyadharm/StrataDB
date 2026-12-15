@@ -79,6 +79,7 @@ public:
     std::vector<Message> tick(Millis now);
     std::vector<Message> receive(const Message& message, Millis now);
     std::optional<Index> propose(std::string command);
+    std::optional<Index> propose_barrier();
     void apply(const std::function<void(Index, const Entry&)>& visitor, std::size_t limit = max_log_entries);
     Role role() const noexcept { return role_; }
     Term term() const noexcept { return state_.term; }
@@ -89,6 +90,7 @@ public:
     Progress progress(NodeId peer) const;
 private:
     void observe_time(Millis now);
+    std::optional<Index> append(EntryKind kind, std::string command);
     std::size_t position(NodeId id) const;
     Index last() const;
     Term at(Index index) const;

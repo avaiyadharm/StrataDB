@@ -18,3 +18,23 @@ python3 benchmarks/replica_bench.py ./build-raft-baseline-release/stratadb_repli
 ```
 
 Raw results are in [durability.csv](../benchmarks/results/replication/durability.csv) and [processes.csv](../benchmarks/results/replication/processes.csv). Existing benchmark files were preserved.
+
+## Raft state image scaling
+
+On the same compiler and macOS architecture, the Release `raft_storage_bench` benchmark added one 64-byte entry at a time to a disposable state image. It measured 15 save and reload cycles at each starting size, checking the full state after every reload. Save latency covers serialization, checksum, write, file synchronization, rename, and directory synchronization. Reload is an immediate local read and decode and may benefit from the OS cache.
+
+| Starting entries | Final image size | Median save | Median reload |
+| ---: | ---: | ---: | ---: |
+| 100 | 9,827 B | 0.87 ms | 0.13 ms |
+| 1,000 | 86,327 B | 1.01 ms | 0.35 ms |
+| 5,000 | 426,327 B | 2.08 ms | 1.26 ms |
+
+Each save rewrites the entire image. A quorum read also appends a barrier entry. This adds sustained storage overhead even on a read-heavy replica and gives a reason to evaluate compaction before wider deployment. The test does not isolate sync latency or measure process startup.
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DSTRATADB_BUILD_BENCHMARKS=ON
+cmake --build build-release --target raft_storage_bench
+./build-release/raft_storage_bench
+```
+
+[Raw state image measurements](../benchmarks/results/replication/state_image_scale.csv)

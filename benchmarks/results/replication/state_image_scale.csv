@@ -1,0 +1,4 @@
+initial_entries,repetitions,final_image_bytes,save_p50_us,reload_p50_us
+100,15,9827,866.039,125.096
+1000,15,86327,1006.06,350.237
+5000,15,426327,2076.59,1260.69

@@ -11,7 +11,7 @@ flowchart TD
     Leader --> Files["Local Raft state and database"]
 ```
 
-Every replica uses the same three voter IDs and a distinct data directory. Membership is fixed. Peer messages use IPv4 loopback datagrams and a separate versioned codec. The operator uses the replica's standard input and output for the supported logical writes, status, and local inspection. The existing remote SQL client and Python SDK continue to connect to the standalone TCP server.
+Every replica uses the same three voter IDs and a distinct data directory. Membership is fixed. Peer messages use IPv4 loopback datagrams and a separate versioned codec. The operator uses the replica's standard input and output for the supported logical writes, status, and local inspection. The existing remote SQL interface remains available. Each replica can also expose an independent [structured TCP client endpoint](REPLICA_CLIENT_PROTOCOL.md) for typed mutations, status, and reads.
 
 ## Applying replicated data
 
@@ -35,4 +35,4 @@ The implementation assumes cooperating nodes, exclusive local files, and a files
 
 `PENDING` means an indexed entry was appended locally. `NOT_LEADER` means this node did not accept the proposal. `UNKNOWN` means a previously accepted request lost its leadership context before acknowledgment. A disconnect after `PENDING` also leaves the outcome unknown. Request deduplication across separate client submissions is outside the current interface. Do not automatically retry an uncertain mutation.
 
-`rows` inspects a bounded local snapshot and may be stale even if the node believes it is the leader. There is no quorum read barrier or linearizability claim. The operator interface has no authentication and the peer protocol has no encryption or cryptographic authentication. The loopback service is for trusted local experiments. It uses the single-writer database path and cannot serve untrusted or multi-host deployments.
+`rows` inspects a bounded local snapshot and may be stale even if the node believes it is the leader. The structured TCP endpoint also offers quorum reads. A read submits a fresh current-term barrier and waits for majority commitment and local application. Local reads remain explicitly stale-capable. The client and operator interfaces are for trusted local use and the peer protocol has no encryption or cryptographic authentication. The loopback service is for trusted local experiments. It uses the single-writer database path and cannot serve untrusted or multi-host deployments.

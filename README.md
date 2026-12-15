@@ -56,3 +56,7 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 - [Replicated StrataDB](docs/DISTRIBUTED_ARCHITECTURE.md)
 - [Run the local replica experiment](docs/CLUSTER_DEPLOYMENT.md)
 - [Replication engineering report](docs/DISTRIBUTED_REPORT.md)
+
+## StrataDB Studio
+
+Use the [local Studio walkthrough](docs/STUDIO.md) to browse real SQL results, inspect execution plans and catalog data, and check configured replica nodes. The [Python SDK](sdk/python/README.md) supports both standalone connections and the separate [replica client protocol](docs/REPLICA_CLIENT_PROTOCOL.md).

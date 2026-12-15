@@ -49,3 +49,5 @@ The durable standalone path reached 725.3 writes/s, and the three-process loopba
 ## Remaining scope
 
 The replica interface is limited to the typed fixed-schema operations. Clustered SQL and SDK integration, quorum reads, persisted client-request deduplication, snapshots and log compaction, and multi-host authentication and encryption remain open. The Docker CLI was present, but its daemon socket was unavailable. The verified deployment uses three native processes on one machine. See [the local experiment](CLUSTER_DEPLOYMENT.md), [consensus details](RAFT_CONSENSUS.md), and [acknowledgment and read guarantees](DISTRIBUTED_ARCHITECTURE.md).
+
+This report records the original native-replication implementation. For the subsequent structured replica client, quorum read and Studio verification, see [Studio engineering report](STUDIO_ENGINEERING_REPORT.md).

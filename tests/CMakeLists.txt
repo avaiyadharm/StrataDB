@@ -92,3 +92,14 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:stratadb_replica>)
     set_tests_properties(replication.processes PROPERTIES TIMEOUT 45)
 endif()
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME replication.client
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/replica_client.py"
+            $<TARGET_FILE:stratadb_replica>)
+    set_tests_properties(replication.client PROPERTIES TIMEOUT 45)
+    add_test(NAME studio.integration
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_integration.py"
+            $<TARGET_FILE:stratadb_server>)
+    set_tests_properties(studio.integration PROPERTIES TIMEOUT 30)
+endif()

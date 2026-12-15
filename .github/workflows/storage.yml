@@ -28,10 +28,10 @@ jobs:
           )
           registered = {test["name"] for test in json.loads(listing)["tests"]}
           required = {
-              "network.integration", "relational.sql_differential",
+              "network.integration", "relational.sql_differential", "studio.integration",
               "raft.election", "raft.partition", "raft.schedules",
               "raft.persistence", "raft.rpc", "replication.convergence",
-              "replication.recovery", "replication.processes",
+              "replication.recovery", "replication.processes", "replication.client",
           }
           if missing := required - registered:
               raise SystemExit("Missing required tests: " + ", ".join(sorted(missing)))

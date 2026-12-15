@@ -11,13 +11,16 @@ from pathlib import Path
 
 
 class Replica:
-    def __init__(self, executable, root, node, ports):
+    def __init__(self, executable, root, node, ports, client_port=None):
         self.node = node
         self.directory = root / str(node)
         self.directory.mkdir(exist_ok=True)
         self.errors = (self.directory / "stderr.log").open("ab")
+        command = [executable, str(node), str(self.directory), *map(str, ports)]
+        if client_port is not None:
+            command.append(str(client_port))
         self.process = subprocess.Popen(
-            [executable, str(node), str(self.directory), *map(str, ports)],
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
         )
         self.buffer = bytearray()
@@ -99,8 +102,8 @@ def leader(nodes):
     return leaders[0] if len(leaders) == 1 else None
 
 
-def ports():
-    reservations = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(3)]
+def ports(kind=socket.SOCK_DGRAM):
+    reservations = [socket.socket(socket.AF_INET, kind) for _ in range(3)]
     try:
         for sock in reservations:
             sock.bind(("127.0.0.1", 0))

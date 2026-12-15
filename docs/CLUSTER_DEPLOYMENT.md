@@ -36,3 +36,13 @@ ctest --test-dir build --output-on-failure -R '^replication\.processes$'
 ```
 
 The test uses disposable directories and processes, verifies logical values across replicas, kills and restarts the original leader, and checks that a lone incumbent cannot commit a new write. Recovery tests separately terminate application at six local transaction boundaries. Docker Compose is outside this verified deployment. The current runner binds to loopback and is intended for one host.
+
+## Structured client endpoints
+
+The replica command accepts an optional final `CLIENT_PORT` argument. Start the same three nodes on peer ports `17431 17432 17433` with distinct TCP client ports such as `18431`, `18432`, and `18433`. For example:
+
+```sh
+./build/stratadb_replica 1 "$root/1" 17431 17432 17433 18431
+```
+
+The operator console and peer datagrams retain their formats. The TCP listener binds only to IPv4 loopback and serves one structured request per connection. See [Replica client protocol](REPLICA_CLIENT_PROTOCOL.md), [Python SDK](../sdk/python/README.md), and [StrataDB Studio](STUDIO.md).

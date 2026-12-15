@@ -252,11 +252,19 @@ std::vector<Message> Node::receive(const Message& incoming, Millis now) {
 }
 
 std::optional<Index> Node::propose(std::string command) {
+    return append(EntryKind::command, std::move(command));
+}
+
+std::optional<Index> Node::propose_barrier() {
+    return append(EntryKind::barrier, {});
+}
+
+std::optional<Index> Node::append(EntryKind kind, std::string command) {
     observe_time(now_);
     if (role_ != Role::leader) return {};
     if (command.size() > max_command || last() >= max_log_entries - 1) throw std::length_error("Raft log limit exceeded");
     auto next = state_;
-    next.log.push_back({state_.term, EntryKind::command, std::move(command)});
+    next.log.push_back({state_.term, kind, std::move(command)});
     save(std::move(next));
     peers_[position(membership_.self)] = {last() + 1, last()};
     heartbeat_at_ = now_;

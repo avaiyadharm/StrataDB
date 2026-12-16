@@ -30,6 +30,7 @@ using storage::encoding::write;
 constexpr std::uint64_t magic = 0x3154464152445453ULL;
 constexpr std::uint32_t format_version = 1;
 constexpr std::uint32_t identified_format_version = 2;
+constexpr std::uint32_t snapshot_format_version = 3;
 constexpr std::size_t file_limit = 64 * 1024 * 1024;
 constexpr std::size_t header_size = 44;
 constexpr std::size_t footer_size = 8;
@@ -74,9 +75,11 @@ std::uint64_t fingerprint(std::span<const std::byte> bytes) {
 Bytes encode(const Membership& membership, const PersistentState& state, std::string_view cluster_uuid) {
     validate_membership(membership);
     validate_state(membership, state);
+    if (state.snapshot && cluster_uuid.empty()) throw std::invalid_argument("Raft snapshots require cluster identity");
     Bytes bytes;
     append(bytes, magic);
-    append(bytes, cluster_uuid.empty() ? format_version : identified_format_version);
+    append(bytes, state.snapshot ? snapshot_format_version :
+           cluster_uuid.empty() ? format_version : identified_format_version);
     const auto identity = std::as_bytes(std::span(cluster_uuid));
     bytes.insert(bytes.end(), identity.begin(), identity.end());
     append(bytes, membership.self);
@@ -85,8 +88,14 @@ Bytes encode(const Membership& membership, const PersistentState& state, std::st
     for (const auto id : voters) append(bytes, id);
     append(bytes, state.term);
     append(bytes, state.vote.value_or(0));
+    if (state.snapshot) {
+        append(bytes, state.snapshot->index);
+        append(bytes, state.snapshot->term);
+        append(bytes, state.snapshot->database_bytes);
+        append(bytes, state.snapshot->checksum);
+    }
     append(bytes, static_cast<std::uint32_t>(state.log.size()));
-    Index index = 0;
+    Index index = state.snapshot ? state.snapshot->index : 0;
     for (const auto& entry : state.log) {
         if (bytes.size() + 21 + entry.payload.size() + footer_size > file_limit) {
             throw std::length_error("Raft state file exceeds size limit");
@@ -128,13 +137,13 @@ PersistentState decode(const Membership& membership, std::span<const std::byte> 
         throw std::runtime_error("Unsupported Raft storage format");
     }
     const auto version = in.number<std::uint32_t>();
-    if (version != format_version && version != identified_format_version) {
+    if (version != format_version && version != identified_format_version && version != snapshot_format_version) {
         throw std::runtime_error("Unsupported Raft storage format");
     }
     if ((version == format_version) != cluster_uuid.empty()) {
         throw std::runtime_error("Raft cluster identity mode differs from the state file");
     }
-    if (version == identified_format_version) {
+    if (version != format_version) {
         const auto stored = in.take(cluster_uuid_size);
         if (!std::ranges::equal(stored, std::as_bytes(std::span(cluster_uuid)))) {
             throw std::runtime_error("Raft cluster UUID differs from the state file");
@@ -147,11 +156,18 @@ PersistentState decode(const Membership& membership, std::span<const std::byte> 
     PersistentState state;
     state.term = in.number<Term>();
     if (const auto vote = in.number<NodeId>()) state.vote = vote;
+    if (version == snapshot_format_version) {
+        state.snapshot = SnapshotBoundary{in.number<Index>(), in.number<Term>(),
+                                          in.number<std::uint64_t>(), in.number<std::uint64_t>()};
+    }
     const auto count = in.number<std::uint32_t>();
-    if (count > max_log_entries || count > in.remaining() / 21) throw std::runtime_error("Invalid Raft log count");
+    const auto base = state.snapshot ? state.snapshot->index : Index{0};
+    if (base > max_log_index || count > max_log_index - base || count > max_log_entries || count > in.remaining() / 21) {
+        throw std::runtime_error("Invalid Raft log count or base index");
+    }
     state.log.reserve(count);
-    for (Index index = 1; index <= count; ++index) {
-        if (in.number<Index>() != index) throw std::runtime_error("Invalid Raft log index");
+    for (Index offset = 1; offset <= count; ++offset) {
+        if (in.number<Index>() != base + offset) throw std::runtime_error("Invalid Raft log index");
         const auto term = in.number<Term>();
         const auto kind = static_cast<EntryKind>(in.number<std::uint8_t>());
         const auto size = in.number<std::uint32_t>();

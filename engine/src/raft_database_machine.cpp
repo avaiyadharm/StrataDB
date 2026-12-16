@@ -196,7 +196,7 @@ ApplyResult DatabaseMachine::apply_batch(Index index, const Row& fields, const s
 }
 
 ApplyResult DatabaseMachine::apply(Index index, const Entry& entry) {
-    if (index == 0 || index > max_log_entries || entry.term == 0) throw std::invalid_argument("Invalid committed entry");
+    if (index == 0 || index > max_log_index || entry.term == 0) throw std::invalid_argument("Invalid committed entry");
     const auto previous = applied();
     if (index <= previous) return ApplyResult::already_applied;
     if (index != previous + 1) throw std::logic_error("Gap in replicated database application");

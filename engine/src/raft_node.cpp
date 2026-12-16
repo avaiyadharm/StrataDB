@@ -36,19 +36,28 @@ void validate_membership(const Membership& membership) {
 }
 
 void validate_state(const Membership& membership, const PersistentState& state) {
+    const auto base = state.snapshot ? state.snapshot->index : Index{0};
+    if (state.snapshot && (!base || base > max_log_index || !state.snapshot->term ||
+                           state.snapshot->term > state.term || !state.snapshot->database_bytes)) {
+        throw std::runtime_error("Invalid persistent Raft snapshot boundary");
+    }
     if ((state.vote && (state.term == 0 ||
             std::ranges::find(membership.voters, *state.vote) == membership.voters.end())) ||
-        state.log.size() > max_log_entries) throw std::runtime_error("Invalid persistent Raft state");
-    Term previous = 0;
+        state.log.size() > max_log_entries || state.log.size() > max_log_index - base) {
+        throw std::runtime_error("Invalid persistent Raft state");
+    }
+    Term previous = state.snapshot ? state.snapshot->term : Term{0};
     for (const auto& entry : state.log) {
         if (!valid_entry(entry, previous, state.term)) throw std::runtime_error("Invalid persistent Raft entry");
         previous = entry.term;
     }
 }
 
-Node::Node(Membership membership, Storage& storage, Millis now, std::uint64_t seed, Timing timing)
+Node::Node(Membership membership, Storage& storage, Millis now, std::uint64_t seed, Timing timing,
+           SnapshotVerifier verify_snapshot)
     : membership_(membership), storage_(storage), timing_(timing), now_(now),
-      random_(seed ^ (static_cast<std::uint64_t>(membership.self) << 32)) {
+      random_(seed ^ (static_cast<std::uint64_t>(membership.self) << 32)),
+      verify_snapshot_(std::move(verify_snapshot)) {
     validate_membership(membership_);
     std::ranges::sort(membership_.voters);
     if (timing_.heartbeat == 0 || timing_.heartbeat >= timing_.election_min ||
@@ -56,6 +65,11 @@ Node::Node(Membership membership, Storage& storage, Millis now, std::uint64_t se
         timing_.batch_entries > max_batch) throw std::invalid_argument("Invalid Raft timing");
     state_ = storage_.load(membership_);
     validate_state(membership_, state_);
+    if (state_.snapshot) {
+        if (!verify_snapshot_) throw std::runtime_error("Raft snapshot recovery is unavailable");
+        verify_snapshot_(*state_.snapshot);
+        applied_ = committed_ = base();
+    }
     reset_election();
 }
 
@@ -73,14 +87,44 @@ std::size_t Node::position(NodeId id) const {
 
 Progress Node::progress(NodeId peer) const { return peers_[position(peer)]; }
 
-Index Node::last() const { return state_.log.size(); }
-Term Node::at(Index index) const { return index == 0 ? 0 : state_.log.at(index - 1).term; }
+Index Node::base() const noexcept { return state_.snapshot ? state_.snapshot->index : 0; }
+Index Node::last_index() const noexcept { return base() + state_.log.size(); }
+
+std::size_t Node::offset_after(Index index) const {
+    if (index < base() || index > last_index()) throw std::out_of_range("Raft index outside retained log");
+    return static_cast<std::size_t>(index - base());
+}
+
+Term Node::at(Index index) const {
+    if (index == base()) return state_.snapshot ? state_.snapshot->term : 0;
+    return state_.log.at(offset_after(index) - 1).term;
+}
 
 Term Node::applied_term(Index index) const {
-    if (!index || index > applied_ || failed_) {
+    if (!index || index < base() || index > applied_ || failed_) {
         throw std::logic_error("Snapshot index must be committed and applied in the current Raft process");
     }
     return at(index);
+}
+
+void Node::compact(const SnapshotBoundary& boundary) {
+    observe_time(now_);
+    if (!verify_snapshot_ || boundary.index <= base() || !boundary.database_bytes ||
+        boundary.term != applied_term(boundary.index)) {
+        throw std::invalid_argument("Compaction requires a verified new applied snapshot boundary");
+    }
+    verify_snapshot_(boundary);
+    auto next = state_;
+    const auto remove = static_cast<std::ptrdiff_t>(offset_after(boundary.index));
+    next.log.erase(next.log.begin(), next.log.begin() + remove);
+    next.snapshot = boundary;
+    save(std::move(next));
+}
+
+std::optional<SnapshotBoundary> Node::snapshot_required(NodeId peer) const {
+    const auto next = progress(peer).next;
+    if (role_ == Role::leader && peer != membership_.self && next <= base()) return state_.snapshot;
+    return {};
 }
 
 void Node::save(PersistentState state) {
@@ -110,14 +154,16 @@ Message Node::message(NodeId peer, Rpc rpc) const {
 }
 
 void Node::become_leader() {
-    if (last() == max_log_entries) throw std::length_error("Raft log is full");
+    if (state_.log.size() == max_log_entries || last_index() == max_log_index) {
+        throw std::length_error("Raft log is full");
+    }
     auto next = state_;
     next.log.push_back({state_.term, EntryKind::barrier, {}});
     save(std::move(next));
     role_ = Role::leader;
     leader_ = membership_.self;
-    peers_.fill({last(), 0});
-    peers_[position(membership_.self)] = {last() + 1, last()};
+    peers_.fill({last_index(), 0});
+    peers_[position(membership_.self)] = {last_index() + 1, last_index()};
     heartbeat_at_ = after(now_, timing_.heartbeat);
 }
 
@@ -133,9 +179,10 @@ std::vector<Message> Node::replication() const {
     for (const auto peer : membership_.voters) {
         if (peer == membership_.self) continue;
         const auto previous = peers_[position(peer)].next - 1;
-        const auto end = std::min(last(), previous + timing_.batch_entries);
-        const auto begin_it = state_.log.begin() + static_cast<std::ptrdiff_t>(previous);
-        const auto end_it = state_.log.begin() + static_cast<std::ptrdiff_t>(end);
+        if (previous < base()) continue;
+        const auto end = std::min(last_index(), previous + timing_.batch_entries);
+        const auto begin_it = state_.log.begin() + static_cast<std::ptrdiff_t>(offset_after(previous));
+        const auto end_it = state_.log.begin() + static_cast<std::ptrdiff_t>(offset_after(end));
         result.push_back(message(peer, Append{previous, at(previous), committed_, {begin_it, end_it}}));
     }
     return result;
@@ -161,7 +208,7 @@ std::vector<Message> Node::tick(Millis now) {
     votes_[position(membership_.self)] = true;
     std::vector<Message> result;
     for (const auto peer : membership_.voters) {
-        if (peer != membership_.self) result.push_back(message(peer, Vote{last(), at(last())}));
+        if (peer != membership_.self) result.push_back(message(peer, Vote{last_index(), at(last_index())}));
     }
     return result;
 }
@@ -171,13 +218,13 @@ std::vector<Message> Node::receive(const Message& incoming, Millis now) {
     if (incoming.to != membership_.self || incoming.from == membership_.self || incoming.term == 0 ||
         std::ranges::find(membership_.voters, incoming.from) == membership_.voters.end()) return {};
     if (const auto* vote = std::get_if<Vote>(&incoming.rpc);
-        vote && (vote->last > max_log_entries || vote->last_term > incoming.term ||
+        vote && (vote->last > max_log_index || vote->last_term > incoming.term ||
                  ((vote->last == 0) != (vote->last_term == 0)))) return {};
     if (const auto* append = std::get_if<Append>(&incoming.rpc)) {
-        if (append->previous > max_log_entries || append->previous_term > incoming.term ||
+        if (append->previous > max_log_index || append->previous_term > incoming.term ||
             ((append->previous == 0) != (append->previous_term == 0)) ||
-            append->committed > max_log_entries || append->entries.size() > max_batch ||
-            append->entries.size() > max_log_entries - append->previous) return {};
+            append->committed > max_log_index || append->entries.size() > max_batch ||
+            append->entries.size() > max_log_index - append->previous) return {};
         auto previous = append->previous_term;
         for (const auto& entry : append->entries) {
             if (!valid_entry(entry, previous, incoming.term)) return {};
@@ -188,7 +235,7 @@ std::vector<Message> Node::receive(const Message& incoming, Millis now) {
     const bool current = incoming.term == state_.term;
     if (const auto* vote = std::get_if<Vote>(&incoming.rpc)) {
         const bool granted = current && (!state_.vote || state_.vote == incoming.from) &&
-            std::pair(vote->last_term, vote->last) >= std::pair(at(last()), last());
+            std::pair(vote->last_term, vote->last) >= std::pair(at(last_index()), last_index());
         if (granted) {
             if (!state_.vote) {
                 auto next = state_;
@@ -211,30 +258,36 @@ std::vector<Message> Node::receive(const Message& incoming, Millis now) {
     }
     if (const auto* append = std::get_if<Append>(&incoming.rpc)) {
         const auto previous = append->previous;
-        if (!current) return {message(incoming.from, AppendReply{previous, 0, last() + 1, false})};
+        if (!current) return {message(incoming.from, AppendReply{previous, 0, last_index() + 1, false})};
         if (role_ == Role::leader) throw std::logic_error("Two leaders in the same Raft term");
         role_ = Role::follower;
         leader_ = incoming.from;
         reset_election();
-        if (previous > last() || at(previous) != append->previous_term) {
-            auto hint = std::min(previous, last() + 1);
-            if (previous <= last()) {
+        if (previous < base()) return {message(incoming.from, AppendReply{previous, 0, base() + 1, false})};
+        if (previous > last_index() || at(previous) != append->previous_term) {
+            auto hint = std::min(previous, last_index() + 1);
+            if (previous <= last_index()) {
                 const auto conflict = at(previous);
-                while (hint > 1 && at(hint - 1) == conflict) --hint;
+                while (hint > base() + 1 && at(hint - 1) == conflict) --hint;
             }
             return {message(incoming.from, AppendReply{previous, 0, hint, false})};
         }
         auto index = previous + 1;
         auto first = append->entries.begin();
-        for (; first != append->entries.end() && index <= last(); ++first, ++index) {
-            const auto& local = state_.log.at(index - 1);
+        for (; first != append->entries.end() && index <= last_index(); ++first, ++index) {
+            const auto& local = state_.log.at(offset_after(index) - 1);
             if (local.term != first->term) break;
             if (local != *first) throw std::logic_error("Raft log matching violated");
         }
         if (first != append->entries.end()) {
             if (index <= committed_) throw std::logic_error("Cannot replace a committed Raft entry");
             auto next = state_;
-            next.log.resize(index - 1);
+            const auto keep = offset_after(index - 1);
+            const auto add = static_cast<std::size_t>(append->entries.end() - first);
+            if (add > max_log_entries - keep) {
+                throw std::length_error("Raft retained log limit exceeded");
+            }
+            next.log.resize(keep);
             next.log.insert(next.log.end(), first, append->entries.end());
             save(std::move(next));
         }
@@ -243,16 +296,20 @@ std::vector<Message> Node::receive(const Message& incoming, Millis now) {
         return {message(incoming.from, AppendReply{previous, matched, 0, true})};
     }
     const auto& reply = std::get<AppendReply>(incoming.rpc);
-    if (!current || role_ != Role::leader || reply.previous > last()) return {};
+    if (!current || role_ != Role::leader || reply.previous > last_index()) return {};
     auto& peer = peers_[position(incoming.from)];
     if (reply.accepted) {
-        if (reply.matched < reply.previous || reply.matched > last() ||
+        if (reply.matched < reply.previous || reply.matched > last_index() ||
             reply.matched - reply.previous > max_batch) return {};
         peer.matched = std::max(peer.matched, reply.matched);
         peer.next = std::max(peer.next, peer.matched + 1);
         advance_commit();
-    } else if (peer.next == reply.previous + 1 && reply.previous > peer.matched &&
-               reply.next_hint > 0 && reply.next_hint <= reply.previous) {
+    } else if (peer.next == reply.previous + 1 &&
+               reply.next_hint > 0 && reply.next_hint <= last_index() + 1 &&
+               reply.next_hint != peer.next &&
+               (reply.next_hint > peer.next || reply.previous > peer.matched)) {
+        // A compacted follower may request a forward probe. It earns no match credit
+        // until it acknowledges a subsequent AppendEntries at that position.
         peer.next = std::max(peer.matched + 1, reply.next_hint);
     }
     return {};
@@ -269,13 +326,14 @@ std::optional<Index> Node::propose_barrier() {
 std::optional<Index> Node::append(EntryKind kind, std::string command) {
     observe_time(now_);
     if (role_ != Role::leader) return {};
-    if (command.size() > max_command || last() >= max_log_entries - 1) throw std::length_error("Raft log limit exceeded");
+    if (command.size() > max_command || state_.log.size() >= max_log_entries - 1 ||
+        last_index() >= max_log_index - 1) throw std::length_error("Raft log limit exceeded");
     auto next = state_;
     next.log.push_back({state_.term, kind, std::move(command)});
     save(std::move(next));
-    peers_[position(membership_.self)] = {last() + 1, last()};
+    peers_[position(membership_.self)] = {last_index() + 1, last_index()};
     heartbeat_at_ = now_;
-    return last();
+    return last_index();
 }
 
 void Node::apply(const std::function<void(Index, const Entry&)>& visitor, std::size_t limit) {
@@ -283,7 +341,7 @@ void Node::apply(const std::function<void(Index, const Entry&)>& visitor, std::s
     const auto end = applied_ + std::min<Index>(committed_ - applied_, limit);
     while (applied_ < end) {
         const auto index = applied_ + 1;
-        visitor(index, state_.log.at(index - 1));
+        visitor(index, state_.log.at(offset_after(index) - 1));
         applied_ = index;
     }
 }

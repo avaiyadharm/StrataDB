@@ -99,7 +99,7 @@ public:
           state_file_(root / "state.raft"), store_(state_file_, cluster_uuid_),
           node_(initialize_membership(root), store_, now(), std::random_device{}(), {200, 400, 35, 1}),
           machine_(root / "replica.sdb", {}, cluster_uuid_, id_), endpoint_(client_port) {
-        if (machine_.applied() > node_.log().size() || std::ranges::any_of(node_.log(), [this](const Entry& entry) {
+        if (machine_.applied() > node_.last_index() || std::ranges::any_of(node_.log(), [this](const Entry& entry) {
                 return entry.payload.size() > command_limit - cluster_uuid_.size();
             })) throw std::runtime_error("Replica database or log does not match this transport configuration");
         if (::fcntl(socket_.fd, F_SETFL, O_NONBLOCK) != 0 || ::fcntl(socket_.fd, F_SETFD, FD_CLOEXEC) != 0) {
@@ -210,7 +210,7 @@ private:
     void status(Endpoint::Ticket ticket) {
         auto out = response(Status::ok, machine_.applied());
         out.u8(static_cast<std::uint8_t>(node_.role()));
-        out.u64(node_.log().size());
+        out.u64(node_.last_index());
         out.u64(node_.committed());
         out.u64(elections_);
         out.u64(heartbeats_);
@@ -395,7 +395,7 @@ private:
         args >> verb;
         if (verb == "status") {
             std::cout << "STATUS " << id_ << ' ' << role_name(node_.role()) << ' ' << node_.term() << ' '
-                      << node_.leader().value_or(0) << ' ' << node_.log().size() << ' ' << node_.committed()
+                      << node_.leader().value_or(0) << ' ' << node_.last_index() << ' ' << node_.committed()
                       << ' ' << machine_.applied() << ' ' << dropped_ << std::endl;
             return;
         }

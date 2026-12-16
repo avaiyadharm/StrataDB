@@ -94,7 +94,11 @@ std::uint64_t fingerprint(const Header& header, std::span<const std::byte> datab
     return result;
 }
 
-void publish(const std::filesystem::path& directory, const SnapshotInfo& info,
+std::string snapshot_name(Index index) {
+    return "snapshot-" + std::to_string(index) + ".raftsnap";
+}
+
+std::uint64_t publish(const std::filesystem::path& directory, const SnapshotInfo& info,
              std::span<const std::byte> database) {
     Header header{};
     write(header, 0, magic);
@@ -105,7 +109,8 @@ void publish(const std::filesystem::path& directory, const SnapshotInfo& info,
     write(header, term_offset, info.term);
     write(header, size_offset, info.database_bytes);
     Footer footer{};
-    write(footer, 0, fingerprint(header, database));
+    const auto checksum = fingerprint(header, database);
+    write(footer, 0, checksum);
 
     Descriptor parent(::open(directory.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
     if (parent.fd < 0) fail("open snapshot directory");
@@ -118,13 +123,14 @@ void publish(const std::filesystem::path& directory, const SnapshotInfo& info,
     write_all(file.fd, database);
     write_all(file.fd, footer);
     sync(file.fd);
-    const auto name = "snapshot-" + std::to_string(info.index) + ".raftsnap";
+    const auto name = snapshot_name(info.index);
     if (::linkat(AT_FDCWD, pending.path.c_str(), parent.fd, name.c_str(), 0) != 0) {
         fail("publish immutable snapshot");
     }
     if (::unlink(pending.path.c_str()) != 0) fail("remove pending snapshot name");
     pending.path.clear();
     sync(parent.fd);
+    return checksum;
 }
 
 }  // namespace
@@ -137,9 +143,16 @@ SnapshotInfo DatabaseMachine::create_snapshot(const Node& node, const std::files
     if (index != node.applied()) throw std::logic_error("Snapshot requires matching database and Raft apply positions");
     const auto term = node.applied_term(index);
     const auto database = database_.replica_image(database_limit);
-    SnapshotInfo info{cluster_uuid_, node_, index, term, database.size()};
-    publish(directory, info, database);
+    SnapshotInfo info{cluster_uuid_, node_, index, term, database.size(), 0};
+    info.checksum = publish(directory, info, database);
     return info;
+}
+
+void DatabaseMachine::verify_snapshot_boundary(const SnapshotBoundary& boundary,
+                                               const std::filesystem::path& directory) const {
+    if (applied() < boundary.index) throw std::runtime_error("Database is behind the Raft snapshot boundary");
+    const auto image = read_snapshot(directory / snapshot_name(boundary.index), cluster_uuid_, node_);
+    if (image.info.boundary() != boundary) throw std::runtime_error("Snapshot differs from its Raft boundary");
 }
 
 SnapshotImage read_snapshot(const std::filesystem::path& file, std::string_view cluster_uuid, NodeId node) {
@@ -166,16 +179,17 @@ SnapshotImage read_snapshot(const std::filesystem::path& file, std::string_view 
     const auto index = read<Index>(header, index_offset);
     const auto term = read<Term>(header, term_offset);
     const auto bytes = read<std::uint64_t>(header, size_offset);
-    if (!index || !term || bytes % storage::page_size != 0 ||
+    if (!index || index > max_log_index || !term || bytes % storage::page_size != 0 ||
         bytes != static_cast<std::uint64_t>(status.st_size) - sizeof(Header) - sizeof(Footer)) {
         throw std::runtime_error("Invalid snapshot index, term, or database length");
     }
-    SnapshotImage image{{std::string(stored_uuid), node, index, term, bytes},
+    SnapshotImage image{{std::string(stored_uuid), node, index, term, bytes, 0},
                         std::vector<std::byte>(static_cast<std::size_t>(bytes))};
     read_all(fd.fd, image.database);
     Footer footer{};
     read_all(fd.fd, footer);
-    if (read<std::uint64_t>(footer, 0) != fingerprint(header, image.database)) {
+    image.info.checksum = read<std::uint64_t>(footer, 0);
+    if (image.info.checksum != fingerprint(header, image.database)) {
         throw std::runtime_error("Invalid snapshot checksum");
     }
     return image;

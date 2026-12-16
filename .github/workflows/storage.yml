@@ -30,7 +30,7 @@ jobs:
           required = {
               "network.integration", "relational.sql_differential", "studio.integration", "studio.startup",
               "raft.election", "raft.partition", "raft.schedules",
-              "raft.persistence", "raft.rpc", "replication.convergence",
+              "raft.persistence", "raft.rpc", "raft.compaction", "replication.convergence",
               "replication.recovery", "replication.processes", "replication.client",
               "replication.batch_recovery", "replication.snapshot", "replication.sql",
           }

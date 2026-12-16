@@ -17,6 +17,8 @@ struct SnapshotInfo {
     Index index;
     Term term;
     std::uint64_t database_bytes;
+    std::uint64_t checksum;
+    SnapshotBoundary boundary() const noexcept { return {index, term, database_bytes, checksum}; }
     bool operator==(const SnapshotInfo&) const = default;
 };
 

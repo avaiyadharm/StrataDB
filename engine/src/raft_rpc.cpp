@@ -51,7 +51,7 @@ private:
 };
 
 void check_log_position(Index index, Term term, Term current) {
-    if (index > max_log_entries || term > current || ((index == 0) != (term == 0))) {
+    if (index > max_log_index || term > current || ((index == 0) != (term == 0))) {
         throw std::invalid_argument("Invalid Raft RPC log position");
     }
 }
@@ -60,8 +60,8 @@ void check_value(const Vote& vote, Term term) { check_log_position(vote.last, vo
 void check_value(const VoteReply&, Term) {}
 void check_value(const Append& batch, Term term) {
     check_log_position(batch.previous, batch.previous_term, term);
-    if (batch.committed > max_log_entries || batch.entries.size() > max_batch ||
-        batch.entries.size() > max_log_entries - batch.previous) throw std::invalid_argument("Invalid Raft RPC batch");
+    if (batch.committed > max_log_index || batch.entries.size() > max_batch ||
+        batch.entries.size() > max_log_index - batch.previous) throw std::invalid_argument("Invalid Raft RPC batch");
     auto previous = batch.previous_term;
     for (const auto& entry : batch.entries) {
         if (entry.term == 0 || entry.term > term || entry.term < previous ||
@@ -72,10 +72,10 @@ void check_value(const Append& batch, Term term) {
     }
 }
 void check_value(const AppendReply& reply, Term) {
-    if (reply.previous > max_log_entries ||
-        (reply.accepted ? (reply.matched < reply.previous || reply.matched > max_log_entries ||
+    if (reply.previous > max_log_index ||
+        (reply.accepted ? (reply.matched < reply.previous || reply.matched > max_log_index ||
                            reply.matched - reply.previous > max_batch || reply.next_hint != 0)
-                        : (reply.matched != 0 || reply.next_hint == 0 || reply.next_hint > max_log_entries + 1))) {
+                        : (reply.matched != 0 || reply.next_hint == 0 || reply.next_hint > max_log_index + 1))) {
         throw std::invalid_argument("Invalid Raft RPC acknowledgment");
     }
 }

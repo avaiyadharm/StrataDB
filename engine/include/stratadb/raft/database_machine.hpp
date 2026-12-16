@@ -47,6 +47,7 @@ public:
     std::vector<relational::IndexInfo> inspect_indexes(std::string_view table) const;
     QueryPreview inspect_sql(std::string_view sql, std::span<const relational::Value> parameters = {});
     SnapshotInfo create_snapshot(const Node& node, const std::filesystem::path& directory) const;
+    void verify_snapshot_boundary(const SnapshotBoundary& boundary, const std::filesystem::path& directory) const;
     void validate() const;
 private:
     ApplyResult apply_batch(Index index, const relational::Row& fields, const std::string& payload);

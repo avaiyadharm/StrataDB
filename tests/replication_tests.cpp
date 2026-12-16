@@ -230,7 +230,10 @@ void snapshot() {
     const auto next = fixture.dir / "snapshot-2.raftsnap";
     FileStorage store(fixture.dir / "state.raft", std::string(uuid));
     DatabaseMachine machine(database, {}, uuid, 1);
-    Node node({1, voters}, store, 0, 17);
+    const auto verify = [&](const SnapshotBoundary& boundary) {
+        machine.verify_snapshot_boundary(boundary, fixture.dir);
+    };
+    Node node({1, voters}, store, 0, 17, {}, verify);
     const auto check_failure = [](const auto& operation) {
         try { operation(); }
         catch (const std::exception&) { return; }
@@ -325,6 +328,25 @@ void snapshot() {
     require(reopened.apply(2, batch) == ApplyResult::applied);
     require(reopened.inspect_sql("SELECT * FROM ledger").rows.size() == 1);
     reopened.validate();
+
+    auto wrong = info.boundary();
+    wrong.checksum ^= 1;
+    check_failure([&] { node.compact(wrong); });
+    require(!store.load({1, voters}).snapshot && node.log().size() == 2);
+    node.compact(info.boundary());
+    require(node.log() == std::vector<Entry>{uncommitted} && node.last_index() == 2);
+    require(store.load({1, voters}).snapshot == info.boundary());
+    check_failure([&] { Node cannot_recover({1, voters}, store, 0, 31); });
+    Node recovered({1, voters}, store, 0, 37, {}, verify);
+    require(recovered.applied() == 1 && recovered.committed() == 1 && recovered.applied_term(1) == 1);
+    recovered.receive({2, 1, 2, Append{2, 2, 2, {}}}, 1);
+    recovered.apply([&](Index index, const Entry& entry) {
+        require(index == 2 && entry == uncommitted);
+        require(machine.apply(index, entry) == ApplyResult::already_applied);
+    });
+    require(recovered.applied() == machine.applied());
+    std::filesystem::rename(published, fixture.dir / "missing.raftsnap");
+    check_failure([&] { Node needs_artifact({1, voters}, store, 0, 41, {}, verify); });
 }
 
 void benchmark() {

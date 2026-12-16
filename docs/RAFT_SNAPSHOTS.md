@@ -27,7 +27,7 @@ The versioned binary format stores a magic value, version, cluster UUID, source 
 
 Publication writes a private temporary file in the replica directory, syncs it, links it under its final name without replacing an existing file, removes the staging name, and syncs the directory before reporting success. A failed export before publication leaves previously published snapshots available. A crash may leave a staging file whose name starts with `.snapshot.pending.`. A directory sync error leaves publication durability uncertain. Inspect the published file before relying on it.
 
-The current implementation supports databases up to 64 MiB. Capture buffers the database and temporarily pauses the replica event loop while reading and writing the image. Operators manage retention. Peer transfer, snapshot installation, Raft restart from an installed snapshot, and trimming the consensus log remain pending. The Raft log remains the source for replication and replay.
+The current implementation supports databases up to 64 MiB. Capture buffers the database and temporarily pauses the replica event loop while reading and writing the image. Operators manage retention. The consensus core can persist a [verified snapshot boundary](RAFT_CONSENSUS.md#snapshot-boundaries-in-the-consensus-core) and restart at that boundary when its owning database is available. The replica runner retains its full log while peer transfer and installation remain pending.
 
 ## Regression coverage
 

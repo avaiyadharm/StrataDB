@@ -316,6 +316,58 @@ void rpc() {
     rejects([] { encode_rpc({1, 2, 1, Append{0, 0, 0,
         std::vector<Entry>(max_batch + 1, {1, EntryKind::barrier, {}})}}); });
 }
+
+void compaction() {
+    const SnapshotBoundary boundary{max_log_entries + 10, 4, 8192, 17};
+    const auto base = boundary.index;
+    MemoryStorage storage;
+    storage.state = {5, {}, {}, boundary};
+    const auto verify = [&](const SnapshotBoundary& actual) { require(actual == boundary); };
+    Node follower({1, voters}, storage, 0, 13, {}, verify);
+    require(follower.last_index() == base && follower.applied() == base && follower.committed() == base);
+    require(!std::get<VoteReply>(follower.receive({2, 1, 6, Vote{base - 1, 4}}, 1).at(0).rpc).granted);
+    require(std::get<VoteReply>(follower.receive({2, 1, 6, Vote{base - 1, 5}}, 2).at(0).rpc).granted);
+    const auto rejected = follower.receive({2, 1, 6, Append{base - 1, 4, base, {}}}, 3);
+    const auto hint = std::get<AppendReply>(decode_rpc(encode_rpc(rejected.at(0))).rpc);
+    require(!hint.accepted && hint.next_hint == base + 1);
+    require(!std::get<AppendReply>(follower.receive({2, 1, 6, Append{base, 3, base, {}}}, 4).at(0).rpc).accepted);
+    const Entry suffix{6, EntryKind::command, "suffix"};
+    const auto appended = follower.receive({2, 1, 6, Append{base, 4, base + 1, {suffix}}}, 5);
+    require(std::get<AppendReply>(appended.at(0).rpc).matched == base + 1);
+    follower.apply([&](Index index, const Entry& entry) { require(index == base + 1 && entry == suffix); });
+    require(follower.applied() == base + 1);
+
+    Node leader({1, voters}, storage, 0, 19, {}, verify);
+    const auto election = leader.tick(1000);
+    require(std::get<Vote>(election.at(0).rpc).last == base + 1);
+    require(std::get<Vote>(election.at(0).rpc).last_term == 6);
+    leader.receive({2, 1, 7, VoteReply{true}}, 1001);
+    require(leader.role() == Role::leader && leader.last_index() == base + 2);
+    leader.receive({2, 1, 7, AppendReply{base + 1, 0, 1, false}}, 1002);
+    require(leader.snapshot_required(2) == boundary && leader.progress(2).matched == 0);
+    const auto sent = leader.tick(1100);
+    require(sent.size() == 1 && sent.front().to == 3);
+
+    // A forward probe is only a hint. An acknowledgment must still prove the match.
+    leader.receive({3, 1, 7, AppendReply{base + 1, 0, base + 1, false}}, 1101);
+    require(leader.progress(3).next == base + 1);
+    leader.receive({3, 1, 7, AppendReply{base, 0, base + 2, false}}, 1102);
+    require(leader.progress(3).next == base + 2 && leader.progress(3).matched == 0);
+    require(leader.committed() == base);
+    leader.receive({3, 1, 7, AppendReply{base + 1, base + 2, 0, true}}, 1103);
+    require(leader.committed() == base + 2);
+
+    const SnapshotBoundary latest{base + 2, 7, 8192, 19};
+    Node failing({1, voters}, storage, 0, 23, {}, [&](const SnapshotBoundary& actual) {
+        require(actual == boundary || actual == latest);
+    });
+    failing.receive({2, 1, 8, Append{base + 2, 7, base + 2, {}}}, 1);
+    failing.apply([](Index, const Entry&) {});
+    storage.fail = true;
+    rejects([&] { failing.compact(latest); });
+    require(storage.state.snapshot == boundary && storage.state.log.size() == 2);
+    rejects([&] { failing.tick(1000); });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -326,6 +378,7 @@ int main(int argc, char** argv) {
         else if (test == "schedules") schedules();
         else if (test == "persistence") persistence();
         else if (test == "rpc") rpc();
+        else if (test == "compaction") compaction();
         else return 1;
         return 0;
     } catch (const std::exception& error) {

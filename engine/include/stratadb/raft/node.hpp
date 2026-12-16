@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <random>
 #include <string>
@@ -19,6 +20,8 @@ using Millis = std::uint64_t;
 inline constexpr std::size_t max_command = 64 * 1024;
 inline constexpr std::size_t max_batch = 32;
 inline constexpr std::size_t max_log_entries = 100'000;
+// The relational catalog persists absolute apply positions as signed BIGINT.
+inline constexpr Index max_log_index = static_cast<Index>(std::numeric_limits<std::int64_t>::max());
 
 struct Membership {
     NodeId self;
@@ -34,10 +37,19 @@ struct Entry {
     bool operator==(const Entry&) const = default;
 };
 
+struct SnapshotBoundary {
+    Index index;
+    Term term;
+    std::uint64_t database_bytes;
+    std::uint64_t checksum;
+    bool operator==(const SnapshotBoundary&) const = default;
+};
+
 struct PersistentState {
     Term term = 0;
     std::optional<NodeId> vote;
     std::vector<Entry> log;
+    std::optional<SnapshotBoundary> snapshot = {};
     bool operator==(const PersistentState&) const = default;
 };
 
@@ -75,7 +87,10 @@ struct Progress { Index next = 1; Index matched = 0; };
 // The caller owns scheduling and serializes all calls. Clock values are monotonic milliseconds.
 class Node {
 public:
-    Node(Membership membership, Storage& storage, Millis now, std::uint64_t seed, Timing timing = {});
+    // The owner must verify the durable artifact and the state machine's recovery position.
+    using SnapshotVerifier = std::function<void(const SnapshotBoundary&)>;
+    Node(Membership membership, Storage& storage, Millis now, std::uint64_t seed, Timing timing = {},
+         SnapshotVerifier verify_snapshot = {});
     std::vector<Message> tick(Millis now);
     std::vector<Message> receive(const Message& message, Millis now);
     std::optional<Index> propose(std::string command);
@@ -88,13 +103,19 @@ public:
     Index applied() const noexcept { return applied_; }
     NodeId id() const noexcept { return membership_.self; }
     Term applied_term(Index index) const;
+    Index last_index() const noexcept;
+    const std::optional<SnapshotBoundary>& snapshot() const noexcept { return state_.snapshot; }
+    void compact(const SnapshotBoundary& boundary);
+    std::optional<SnapshotBoundary> snapshot_required(NodeId peer) const;
+    // Contains only retained entries. Absolute indexes start after the snapshot boundary.
     const std::vector<Entry>& log() const noexcept { return state_.log; }
     Progress progress(NodeId peer) const;
 private:
     void observe_time(Millis now);
     std::optional<Index> append(EntryKind kind, std::string command);
     std::size_t position(NodeId id) const;
-    Index last() const;
+    Index base() const noexcept;
+    std::size_t offset_after(Index index) const;
     Term at(Index index) const;
     void save(PersistentState state);
     void reset_election();
@@ -112,6 +133,7 @@ private:
     Millis heartbeat_at_ = 0;
     std::mt19937_64 random_;
     PersistentState state_;
+    SnapshotVerifier verify_snapshot_;
     Role role_ = Role::follower;
     std::optional<NodeId> leader_;
     std::array<bool, 3> votes_{};

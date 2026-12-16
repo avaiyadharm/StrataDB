@@ -2,14 +2,16 @@
 
 import faulthandler
 import json
-import select
+import os
+import re
+import selectors
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
-from urllib.parse import urlsplit
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo))
@@ -17,34 +19,106 @@ from network_integration import server
 from stratadb import connect
 
 
-@contextmanager
-def studio_gateway(sql_port):
-    command = [sys.executable, "-X", "faulthandler", str(repo / "studio/server.py"),
-               "--port", "0", "--sql-port", str(sql_port)]
-    with tempfile.TemporaryFile(mode="w+t") as diagnostics, subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=diagnostics, text=True,
-    ) as gateway:
-        try:
-            if not select.select([gateway.stdout], [], [], 5)[0]:
-                raise AssertionError("Studio gateway did not announce its endpoint")
-            origin = urlsplit(gateway.stdout.readline().strip())
-            assert origin.scheme == "http" and origin.hostname == "127.0.0.1" and origin.port, origin
-            yield origin.port
-            assert gateway.poll() is None, "Studio gateway exited during the test"
-        except BaseException:
-            diagnostics.seek(0)
-            if output := diagnostics.read():
-                print(output, file=sys.stderr, end="", flush=True)
-            raise
-        finally:
-            if gateway.poll() is None:
-                gateway.terminate()
+STARTUP_TIMEOUT = 12
+ANNOUNCEMENT_LIMIT = 256
+
+
+def read_endpoint(gateway, deadline, output):
+    with selectors.DefaultSelector() as selector:
+        selector.register(gateway.stdout, selectors.EVENT_READ)
+        os.set_blocking(gateway.stdout.fileno(), False)
+        while b"\n" not in output:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise AssertionError("Studio gateway did not announce its endpoint before the deadline")
             try:
-                gateway.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                gateway.kill()
-                gateway.wait(timeout=3)
+                chunk = os.read(gateway.stdout.fileno(), ANNOUNCEMENT_LIMIT + 1 - len(output))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise AssertionError("Studio gateway closed stdout before announcing its endpoint")
+            output.extend(chunk)
+            if len(output) > ANNOUNCEMENT_LIMIT:
+                raise AssertionError("Studio gateway announcement is too long")
+    line = output.partition(b"\n")[0]
+    match = re.fullmatch(rb"http://127\.0\.0\.1:([1-9][0-9]{0,4})", line)
+    if not match or int(match[1]) > 65535:
+        raise AssertionError("Invalid Studio gateway endpoint announcement")
+    return int(match[1])
+
+
+def verify_ready(port, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AssertionError("No time left to verify Studio HTTP readiness")
+    connection = HTTPConnection("127.0.0.1", port, timeout=min(remaining, 3))
+    try:
+        connection.request("GET", "/api/telemetry")
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise AssertionError(f"Studio readiness telemetry returned HTTP {response.status}")
+            counters = json.loads(response.read(4097))
+            if not isinstance(counters, dict) or type(counters.get("connections")) is not int:
+                raise AssertionError("Studio readiness telemetry did not return native counters")
+    finally:
+        connection.close()
+    if time.monotonic() > deadline:
+        raise AssertionError("Studio HTTP readiness exceeded the deadline")
+
+
+def stop_gateway(gateway):
+    if gateway.poll() is not None:
+        return
+    gateway.terminate()
+    try:
+        gateway.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        gateway.kill()
+        gateway.wait(timeout=2)
+
+
+@contextmanager
+def launch_gateway(command, startup_timeout=STARTUP_TIMEOUT):
+    started = time.monotonic()
+    deadline = started + startup_timeout
+    output = bytearray()
+    phase = "startup announcement"
+    port = None
+    with tempfile.TemporaryFile() as diagnostics:
+        gateway = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=diagnostics)
+        try:
+            try:
+                port = read_endpoint(gateway, deadline, output)
+                phase = "HTTP readiness"
+                verify_ready(port, deadline)
+                phase = "integration assertions"
+                yield port
+                assert gateway.poll() is None, "Studio gateway exited during the test"
+            except BaseException:
+                elapsed = time.monotonic() - started
+                status = gateway.poll()
+                try:
+                    stop_gateway(gateway)
+                except Exception as cleanup_error:
+                    print(f"Studio cleanup also failed: {cleanup_error}", file=sys.stderr, flush=True)
+                size = diagnostics.seek(0, os.SEEK_END)
+                diagnostics.seek(max(0, size - 8192))
+                stderr = diagnostics.read().decode("utf-8", errors="replace")
+                print(f"Studio {phase} failed after {elapsed:.2f}s\n"
+                      f"Python: {sys.version.split()[0]} | command: {command!r}\n"
+                      f"exit before cleanup: {status!r} | exit after cleanup: {gateway.poll()!r}"
+                      f" | announced port: {port!r}\nstdout: {bytes(output)!r}\nstderr: {stderr}",
+                      file=sys.stderr, flush=True)
                 raise
+            else:
+                stop_gateway(gateway)
+        finally:
+            gateway.stdout.close()
+
+
+def studio_gateway(sql_port):
+    return launch_gateway([sys.executable, "-X", "faulthandler", str(repo / "studio/server.py"),
+                           "--port", "0", "--sql-port", str(sql_port)])
 
 
 def main(executable):

@@ -7,6 +7,7 @@ import sys
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk/python/src"))
@@ -35,6 +36,12 @@ class StudioServer(HTTPServer):
         self.sql_port = sql_port
         self.endpoints = tuple(("127.0.0.1", item) for item in replica_ports)
         self.origin = f"http://127.0.0.1:{self.server_port}"
+
+    def server_bind(self):
+        # HTTPServer resolves the bound address with getfqdn(). Studio already
+        # has a numeric loopback address and does not need a hostname.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
     def get_request(self):
         sock, address = super().get_request()

@@ -38,6 +38,7 @@ endforeach()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    message(STATUS "StrataDB test Python: ${Python3_EXECUTABLE} (${Python3_VERSION})")
     add_test(NAME relational.sql_differential
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/sql_differential.py" $<TARGET_FILE:stratadb_sql>)
 endif()
@@ -106,4 +107,7 @@ if(Python3_Interpreter_FOUND)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_integration.py"
             $<TARGET_FILE:stratadb_server>)
     set_tests_properties(studio.integration PROPERTIES TIMEOUT 30)
+    add_test(NAME studio.startup
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_startup.py")
+    set_tests_properties(studio.startup PROPERTIES TIMEOUT 30)
 endif()

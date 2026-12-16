@@ -23,22 +23,34 @@ HEADER = struct.Struct("!BBHII")
 def server(executable, file):
     process = subprocess.Popen([executable, str(file), "0", "8"], stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
+    failed = False
     try:
         ready, _, _ = select.select([process.stdout], [], [], 10)
         assert ready, "Server did not announce its port"
         line = process.stdout.readline().split()
         assert len(line) == 2 and line[0] == "READY", line
         yield int(line[1])
+    except BaseException:
+        failed = True
+        raise
     finally:
-        process.terminate()
         try:
-            code = process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            raise
-        if code != 0:
-            raise AssertionError(process.stderr.read())
+            process.terminate()
+            try:
+                code = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+                raise
+            if code != 0:
+                raise AssertionError(process.stderr.read())
+        except Exception as error:
+            if not failed:
+                raise
+            print(f"Native test server cleanup also failed: {error}", file=sys.stderr, flush=True)
+        finally:
+            process.stdout.close()
+            process.stderr.close()
 
 
 def read_exact(sock, size):

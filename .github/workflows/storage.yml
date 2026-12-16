@@ -28,7 +28,7 @@ jobs:
           )
           registered = {test["name"] for test in json.loads(listing)["tests"]}
           required = {
-              "network.integration", "relational.sql_differential", "studio.integration",
+              "network.integration", "relational.sql_differential", "studio.integration", "studio.startup",
               "raft.election", "raft.partition", "raft.schedules",
               "raft.persistence", "raft.rpc", "replication.convergence",
               "replication.recovery", "replication.processes", "replication.client",

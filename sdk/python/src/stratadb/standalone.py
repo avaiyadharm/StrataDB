@@ -281,6 +281,21 @@ class Connection:
     def rollback(self):
         self.execute("ROLLBACK")
 
+    def inspect(self, view, *, index="", offset=0, limit=32):
+        """Return one bounded page of native engine metadata."""
+        if view not in ("pages", "frames", "buffer", "tree", "scheduler", "redo"):
+            raise ValueError("Unknown inspection view")
+        if type(offset) is not int or not 0 <= offset <= 0xffffffff:
+            raise ValueError("Invalid inspection offset")
+        if type(limit) is not int or not 1 <= limit <= 64:
+            raise ValueError("Inspection limit must be between 1 and 64")
+        if not isinstance(index, str) or len(index.encode()) > 128 or (view == "tree") != bool(index):
+            raise ValueError("Specify an index only for tree inspection")
+        if view == "tree" and offset >= 256:
+            raise ValueError("Topology preview is limited to 256 nodes")
+        result = self._collect(4, view, (index, offset, limit))
+        return [dict(zip(result.columns, row, strict=True)) for row in result.rows]
+
     def telemetry(self):
         result = self._collect(3)
         return dict(zip(result.columns, result.rows[0], strict=True))

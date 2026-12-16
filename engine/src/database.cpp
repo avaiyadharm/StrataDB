@@ -637,6 +637,81 @@ const std::shared_ptr<const void>& Database::identity() const {
 
 SessionScheduler& Database::scheduler() { return impl_->scheduler; }
 
+Database::Inspection Database::inspect(std::string_view view, std::string_view index,
+                                       std::uint32_t offset, std::uint32_t limit) const {
+    if (!limit || limit > 64 || index.size() > 128) throw std::invalid_argument("Invalid inspection bounds");
+    using Number = std::int64_t;
+    if (view == "scheduler") {
+        const auto s = impl_->scheduler.snapshot();
+        return {{"readers", "writer", "waiting", "admissions"},
+                {{Number(s.readers), s.writer, Number(s.waiting), Number(s.admissions)}}};
+    }
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    auto& pool = *impl_->pool;
+    if (view == "buffer") {
+        const auto s = pool.stats();
+        return {{"hits", "misses", "evictions", "dirty_flushes", "disk_reads", "disk_writes"},
+                {{Number(s.hits), Number(s.misses), Number(s.evictions), Number(s.dirty_flushes),
+                  Number(s.disk_reads), Number(s.disk_writes)}}};
+    }
+    Inspection result;
+    if (view == "frames") {
+        result.columns = {"frame", "page", "pins", "dirty", "referenced"};
+        for (const auto& f : pool.inspect_frames(offset, limit)) {
+            result.rows.push_back({Number(f.frame), f.page ? Value{Number(*f.page)} : Value{},
+                                   Number(f.pins), f.dirty, f.referenced});
+        }
+    } else if (view == "pages") {
+        result.columns = {"page", "type", "heap_owner", "free_bytes", "slots", "live", "deleted", "forwarding", "internal"};
+        const auto count = pool.page_count();
+        for (std::uint64_t i = offset; i < count && result.rows.size() < limit; ++i) {
+            const auto page = pool.inspect_page(static_cast<storage::PageId>(i));
+            const char* type = "unknown";
+            switch (page.type) {
+                case storage::PageType::metadata: type = "metadata"; break;
+                case storage::PageType::heap: type = "heap"; break;
+                case storage::PageType::free: type = "free"; break;
+                case storage::PageType::index_anchor: type = "index_anchor"; break;
+                case storage::PageType::index_leaf: type = "index_leaf"; break;
+                case storage::PageType::index_internal: type = "index_internal"; break;
+            }
+            Row row{Number(i), std::string(type)};
+            if (page.type == storage::PageType::heap) {
+                row.emplace_back(Number(page.owner));
+                row.emplace_back(Number(page.free_bytes));
+                row.emplace_back(Number(page.slots.size()));
+                for (auto state : {storage::SlotState::live, storage::SlotState::deleted,
+                                   storage::SlotState::forwarding, storage::SlotState::internal}) {
+                    row.emplace_back(Number(std::ranges::count(page.slots, state)));
+                }
+            }
+            row.resize(result.columns.size());
+            result.rows.push_back(std::move(row));
+        }
+    } else if (view == "tree") {
+        const auto* found = impl_->find_index(index);
+        if (!found || offset >= 256) throw std::invalid_argument("Unknown index or topology offset");
+        result.columns = {"page", "leaf", "next_leaf", "keys", "children"};
+        const auto nodes = found->tree->topology(std::min(256u, offset + limit));
+        for (std::size_t i = offset; i < nodes.size(); ++i) {
+            const auto& node = nodes[i];
+            std::string keys, children;
+            for (const auto& key : node.keys) {
+                if (!keys.empty()) keys += ", ";
+                keys += std::to_string(key.key);
+            }
+            for (auto child : node.children) {
+                if (!children.empty()) children += ", ";
+                children += std::to_string(child);
+            }
+            result.rows.push_back({Number(node.id), node.leaf, node.next ? Value{Number(node.next)} : Value{},
+                                   std::move(keys), std::move(children)});
+        }
+    } else throw std::invalid_argument("Unknown inspection view");
+    return result;
+}
+
 std::size_t Database::waiting_sessions() const { return impl_->scheduler.waiting(); }
 
 bool Database::owns_write_transaction() const {

@@ -34,3 +34,7 @@ There is one outstanding mutating proposal or quorum barrier per replica. Resour
 | 7 | Quorum SQL SELECT, SQL string and typed parameter row |
 
 In SQL SELECT replies the existing mode and truncation bytes are followed by a column-name vector before the row count. Each parameter row is limited to 64 typed values. Write batches use the existing COMMITTED outcome. They add `IDENTITY_CONFLICT` (8), `STALE_REQUEST` (9), and `SEQUENCE_GAP` (10). A deterministic rolled-back batch returns `REJECTED` with a nonzero index. A syntactic or unsupported pre-proposal rejection has index zero. Status and fixed-schema operations retain their existing layouts. See [clustered SQL and request receipts](DISTRIBUTED_SQL.md) for retry semantics.
+
+## Snapshot inspection
+
+Operation 8 takes no arguments. After the standard success header the response contains 13 unsigned 64-bit fields in network byte order. The first seven give the included index and term, database bytes at capture, retained log entries, successful installations since restart, incoming bytes received, and expected incoming bytes. Three pairs follow in member order, giving acknowledged and total outgoing bytes for each peer. Zero total denotes no active transfer. The SDK exposes this through `cluster.snapshots(endpoint)`. Studio samples this separately from role and commit status, so observations may straddle a term change.

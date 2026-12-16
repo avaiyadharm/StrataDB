@@ -3,16 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/strata.svg">
   <title>StrataDB Studio</title>
   <link rel="stylesheet" href="/studio.css">
   <script src="/studio.js" defer></script>
 </head>
 <body>
   <aside class="rail">
-    <div class="identity"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span>StrataDB <small>Studio</small></span></div>
+    <div class="identity"><img src="/strata.svg" width="36" height="36" alt=""><span>StrataDB <small>Studio</small></span></div>
     <nav aria-label="Workspace">
       <button data-view="query" aria-current="page"><span aria-hidden="true">›_</span> Query</button>
       <button data-view="catalog"><span aria-hidden="true">▤</span> Catalog</button>
+      <button data-view="engine"><span aria-hidden="true">▦</span> Engine</button>
       <button data-view="cluster"><span aria-hidden="true">◈</span> Replicas</button>
     </nav>
     <div class="mode"><span class="subtle">Connection</span><strong id="connection">Checking SQL server</strong></div>
@@ -27,6 +29,23 @@
         <div class="actions"><button class="primary" type="submit" value="query">Run query</button><button type="submit" value="plan">Explain</button><button type="submit" value="analyze">Explain analyze</button><span class="shortcut">⌘ / Ctrl + Enter</span></div>
       </form>
       <section class="panel results"><div class="panel-heading spread">Results <span id="query-status" aria-live="polite">Ready</span></div><div id="results" class="result-content subtle">Query results and plans appear here.</div></section>
+    </section>
+    <section id="engine-view" class="workspace" hidden>
+      <div class="title"><div><h1>Engine inspector</h1><p>Standalone database · current state</p></div></div>
+      <section class="panel">
+        <form class="actions read-form" id="inspect-form">
+          <label>Inspect<select id="engine-kind">
+            <option value="pages">Physical pages</option><option value="frames">Buffer frames</option>
+            <option value="buffer">Buffer counters</option><option value="tree">B+ Tree</option>
+            <option value="redo">Redo history</option><option value="scheduler">Session admission</option>
+          </select></label>
+          <label id="engine-index-label" hidden>Index name<input id="engine-index" maxlength="128" placeholder="Name from Catalog"></label>
+          <button class="primary">Refresh</button>
+        </form>
+        <div class="result-content" id="engine-data" aria-live="polite"></div>
+        <div class="actions" id="engine-pager"><button id="engine-prev">Previous</button>
+          <span id="engine-position"></span><button id="engine-next">Next</button></div>
+      </section>
     </section>
     <section id="catalog-view" class="workspace" hidden>
       <div class="title"><div><h1>Catalog</h1><p>Inspect committed table schemas and indexes.</p></div><button id="catalog-refresh">Refresh</button></div>

@@ -46,3 +46,9 @@ Columns precede row frames. Complete or Error terminates a request. A stream can
 The server caps workers at 64 and queues up to 64 accepted sockets. Socket I/O has a 30-second inactivity timeout. TCP flow control applies backpressure to a streaming reader. Disconnect requests cancellation and rolls back an open transaction through the existing session scheduler. SIGINT and SIGTERM stop admission and shut down active sockets. Each connection has its own session, and all writers use the engine's existing exclusive admission.
 
 Telemetry reports admitted connections, active workers serving sockets, refusals, requests, errors, row frames, bytes sent, cumulative request microseconds, and sessions waiting for engine admission. This loopback protocol does not add authentication or TLS and is intended for local clients.
+
+## Native inspection
+
+Standalone request type 4 uses the existing string plus typed parameter row encoding. The string names the view. The parameters are an index name (empty for non-tree views), BIGINT offset and BIGINT limit from 1 through 64. Responses reuse the columns, row, completion and error frames. Physical inspection reads committed metadata under the database lock and rejects incompatible write ownership. Page and tree inspection can populate buffers and affect cache counters.
+
+The SDK exposes `db.inspect(view, index="", offset=0, limit=32)`. Views include `pages`, `tree`, `frames`, `buffer`, `scheduler` and `redo`. The tree preview uses breadth-first order and covers at most 256 nodes. Integer keys appear as decimal text. The scheduler reports current readers, writer presence, queue depth and cumulative admissions. Redo history is a newest-first ring of 128 server-local events. Times are milliseconds since server initialization. Restart clears the ring. Replay events occur only when the engine processes a published redo segment. Separate requests can observe different states.

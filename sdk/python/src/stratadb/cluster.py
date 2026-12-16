@@ -164,6 +164,16 @@ class ClusterConnection:
                 raise ClusterError("UNAVAILABLE", str(error)) from error
             raise
 
+    def snapshots(self, endpoint: Endpoint):
+        """Read local compaction and in-flight transfer positions."""
+        _, _, data = self._request(endpoint, b"\x08")
+        result = {name: data.number("Q") for name in (
+            "index", "term", "database_bytes", "retained", "installed", "received", "expected")}
+        result["sending"] = [{"peer": peer, "acknowledged": data.number("Q"), "total": data.number("Q")}
+                             for peer in (1, 2, 3)]
+        data.finish()
+        return result
+
     def status(self, endpoint: Endpoint) -> NodeStatus:
         _, info, data = self._request(endpoint, b"\x01")
         role = data.number("B")

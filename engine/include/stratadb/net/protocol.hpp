@@ -10,7 +10,7 @@ namespace stratadb::net {
 inline constexpr std::size_t max_frame = 1024 * 1024;
 inline constexpr std::uint8_t version = 1;
 
-enum class Message : std::uint8_t { execute = 1, stream = 2, telemetry = 3,
+enum class Message : std::uint8_t { execute = 1, stream = 2, telemetry = 3, inspect = 4,
                                     columns = 16, row = 17, complete = 18, error = 19, plan = 20 };
 enum class Error : std::uint8_t { protocol = 1, sql = 2, constraint = 3, session = 4, engine = 5 };
 

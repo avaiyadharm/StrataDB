@@ -69,6 +69,12 @@ public:
     void read_statement(const std::function<void()>& operation) const;
     void abort_statement();
     std::size_t waiting_sessions() const;
+    struct Inspection {
+        std::vector<std::string> columns;
+        std::vector<Row> rows;
+    };
+    Inspection inspect(std::string_view view, std::string_view index, std::uint32_t offset,
+                       std::uint32_t limit) const;
     ~Database();
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;

@@ -281,7 +281,7 @@ private:
         try {
             op = static_cast<Operation>(input.u8());
             switch (op) {
-            case Operation::status: break;
+            case Operation::status: case Operation::snapshots: break;
             case Operation::local_rows: case Operation::quorum_rows:
                 table = input.string();
                 (void)encode_mutation({MutationKind::create_table, *table, 0, {}});
@@ -329,6 +329,23 @@ private:
             error(ticket, Status::resource_exhausted, e.what());
             return;
         }
+        if (op == Operation::snapshots) {
+            auto out = response(Status::ok, machine_->applied());
+            const auto boundary = node_.snapshot().value_or(SnapshotBoundary{});
+            out.u64(boundary.index);
+            out.u64(boundary.term);
+            out.u64(boundary.database_bytes);
+            out.u64(node_.log().size());
+            out.u64(installed_);
+            out.u64(incoming_ ? incoming_->transfer.offset : 0);
+            out.u64(incoming_ ? incoming_->transfer.total() : 0);
+            for (const auto& tx : outgoing_) {
+                out.u64(tx ? tx->offset : 0);
+                out.u64(tx ? tx->total() : 0);
+            }
+            endpoint_.reply(ticket, std::move(out));
+            return;
+        }
         if (op == Operation::status) { status(ticket); return; }
         if (op == Operation::local_rows) { rows(ticket, *table, false); return; }
         if (op == Operation::local_sql) { sql_rows(ticket, *table, parameters, false); return; }
@@ -356,6 +373,7 @@ private:
         SnapshotBoundary boundary;
         std::uint64_t offset = 0;
         Millis deadline = 0;
+        unsigned attempts = 0;
         std::uint64_t total() const { return boundary.database_bytes + envelope; }
     };
     struct Incoming {
@@ -404,9 +422,27 @@ private:
             }
             size += count;
         }
+#ifdef STRATADB_INSTALL_TESTS
+        if (std::getenv("STRATADB_TEST_SNAPSHOT_LOSS")) {
+            static bool lost_data = false, lost_ack = false, lost_final = false;
+            auto& lost = !acknowledgment ? lost_data : t.offset == t.total() ? lost_final : lost_ack;
+            if (!lost) { lost = true; return; }
+        }
+#endif
         const auto peer = address(peers_.at(t.peer - 1));
         if (::sendto(socket_.fd, packet.data(), size, 0,
                      reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) < 0) ++dropped_;
+    }
+
+    void retire_archive(const std::filesystem::path& directory, const SnapshotBoundary& old) const {
+        const auto file = directory / ("snapshot-" + std::to_string(old.index) + ".raftsnap");
+        try {
+            if (read_snapshot(file, cluster_uuid_, id_).info.boundary() == old) {
+                std::filesystem::remove(file);
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "Snapshot retirement deferred " << error.what() << std::endl;
+        }
     }
 
     void pump_snapshots() {
@@ -424,6 +460,13 @@ private:
                 tx = Transfer{peer, node_.term(), *required};
             }
             if (time >= tx->deadline) {
+                if (tx->attempts == 16) {
+                    tx->offset = 0;
+                    tx->attempts = 0;
+                    tx->deadline = time + 500;
+                    continue;
+                }
+                ++tx->attempts;
                 transmit(*tx, false);
                 tx->deadline = time + 60;
             }
@@ -454,11 +497,12 @@ private:
             auto& tx = outgoing_[peer - 1];
             if (body.size() != header || !tx || tx->term != term || tx->boundary != b ||
                 term != node_.term() || node_.snapshot_required(peer) != b) return;
-            if (offset && offset != std::min(tx->offset + chunk, tx->total())) return;
+            if (offset && offset != tx->total() && offset != std::min(tx->offset + chunk, tx->total())) return;
             if (offset == tx->total()) {
                 node_.probe_installed(peer, term, b);
                 tx.reset();
             } else {
+                if (offset > tx->offset) tx->attempts = 0;
                 tx->offset = offset;
                 tx->deadline = 0;
             }
@@ -480,6 +524,8 @@ private:
             transmit(request, true);
             return;
         }
+        if (incoming_ && incoming_->transfer.term == term &&
+            incoming_->transfer.boundary.index > b.index) return;
         if (!incoming_ || incoming_->transfer.peer != peer || incoming_->transfer.term != term ||
             incoming_->transfer.boundary != b) {
             if (offset) { transmit(request, true); return; }
@@ -511,11 +557,20 @@ private:
         auto candidate = std::make_unique<DatabaseMachine>(generation / "replica.sdb", nullptr, cluster_uuid_, id_);
         const auto local = candidate->publish_rebound(generation, b.term);
         installation_checkpoint("before_publish");
+        const auto retired = node_.snapshot();
         node_.install(peer, term, local, generation.filename().string());
         installation_checkpoint("after_publish");
         machine_.swap(candidate);
         directory_.swap(generation);
         ++installed_;
+        outgoing_.fill(std::nullopt);
+        // Only retire files from the previously selected generation while its DB lock is held.
+        if (retired && generation != state_file_.parent_path()) {
+            retire_archive(generation, *retired);
+            std::error_code error;
+            std::filesystem::remove(generation / "replica.sdb", error);
+            std::filesystem::remove(generation, error); // succeeds only when empty
+        }
         transmit(rx, true);
         incoming_.reset();
     }
@@ -628,7 +683,10 @@ private:
                     if (!std::filesystem::exists(path)) machine_->create_snapshot(node_, directory_);
                     const auto image = read_snapshot(path, cluster_uuid_, id_);
                     if (image.info.index != index) throw std::runtime_error("Snapshot index mismatch");
+                    const auto old = node_.snapshot();
                     node_.compact(image.info.boundary());
+                    outgoing_.fill(std::nullopt);
+                    if (old) retire_archive(directory_, *old);
                     std::cout << "COMPACTED " << index << std::endl;
                 }
             } catch (const std::exception& error) { std::cout << "ERROR " << error.what() << std::endl; }

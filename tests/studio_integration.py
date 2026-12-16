@@ -159,6 +159,21 @@ def check(port):
     assert schema["schema"]["rows"][0][:2] == ["id", "BIGINT"]
     assert schema["indexes"]["rows"][0][1] == "id"
     assert request("/api/telemetry")[0] == 200
+    index = schema["indexes"]["rows"][0][0]
+    tree = request("/api/inspect?view=tree&index=" + index)[1]["rows"]
+    assert tree[0]["leaf"] and tree[0]["keys"] == str(2**63 - 1)
+    pages = request("/api/inspect?view=pages")[1]["rows"]
+    assert pages[tree[0]["page"]]["type"] == "index_leaf"
+    assert any(page["type"] == "heap" and page["live"] for page in pages)
+    assert request("/api/inspect?view=frames")[1]["rows"][0]["frame"] == 0
+    assert request("/api/inspect?view=buffer")[1]["rows"][0]["hits"] > 0
+    assert request("/api/inspect?view=scheduler")[1]["rows"][0]["writer"] is False
+    events = request("/api/inspect?view=redo")[1]["rows"]
+    assert [e["event"] for e in events[:4]] == [
+        "checkpoint_complete", "after_data_sync", "after_wal_publish", "before_wal_write"]
+    assert request("/api/inspect?view=pages&offset=-1")[0] == 400
+    assert request("/api/inspect?view=tree&index=missing")[0] == 400
+    assert request("/api/inspect?view=frames", headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
     assert request("/api/query", {"sql": "SELECT * FROM items"})[1]["rows"] == [
         [str(2**63 - 1), "native storage"]
     ]

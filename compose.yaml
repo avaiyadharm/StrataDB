@@ -1,0 +1,15 @@
+services:
+  database:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:7410:7410"
+    environment:
+      STRATADB_CONTAINER: "1"
+      STRATADB_CLUSTER_ID: "${STRATADB_CLUSTER_ID:-}"
+    volumes:
+      - data:/data
+      - "${STRATADB_SECRETS:?set STRATADB_SECRETS}:/run/stratadb:ro"
+    stop_grace_period: 20s
+volumes:
+  data:

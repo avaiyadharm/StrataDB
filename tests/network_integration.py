@@ -110,6 +110,8 @@ def checks(port, remote):
             while monitor.telemetry()["waiting_sessions"] < 1 and time.monotonic() < deadline:
                 time.sleep(0.01)
             assert monitor.telemetry()["waiting_sessions"] >= 1
+            state = monitor.inspect("scheduler")[0]
+            assert state["writer"] and state["waiting"] >= 1
         writer.close()
         thread.join(5)
         assert not thread.is_alive() and seen == [(dangerous,)], seen

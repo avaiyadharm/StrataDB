@@ -62,3 +62,18 @@ with connect_cluster(endpoints) as cluster:
 ```
 
 The SDK opens a separate request for each read or batch. Quorum is the default for SQL reads. The operation limits and failure semantics are documented in [Clustered SQL](../../docs/DISTRIBUTED_SQL.md).
+
+## Inspect a running standalone database
+
+```python
+from stratadb import connect
+
+with connect(port=7432) as db:
+    for view in ("scheduler", "redo", "buffer", "frames", "pages"):
+        print(view, db.inspect(view, offset=0, limit=16))
+    for (table,) in db.query("SHOW TABLES"):
+        for index in db.query(f"SHOW INDEXES FROM {table}"):
+            print(index[0], db.inspect("tree", index=index[0]))
+```
+
+Use a server supporting inspection request type 4. See [the protocol](../../docs/NETWORK_PROTOCOL.md#native-inspection) for sampling limits.

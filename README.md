@@ -1,4 +1,22 @@
-# StrataDB
+# <img src="studio/static/strata.svg" width="36" alt=""> StrataDB
+
+**Database engineering from first principles.**
+
+Run a SQL query, follow its execution plan and inspect the B+ Tree pages behind it. StrataDB pairs a C++20 relational engine with a read-only browser workspace and a three-process local Raft experiment.
+
+[Studio walkthrough](docs/STUDIO.md) · [Local HTTPS deployment](docs/LOCAL_DEPLOYMENT.md) · [Snapshot recovery](docs/RAFT_SNAPSHOTS.md) · [Verification and limitations](docs/RELEASE_CHECKLIST.md)
+
+```mermaid
+flowchart TD
+    Studio[StrataDB Studio] --> Gateway[Read-only Python gateway]
+    Gateway --> SDK[Python SDK]
+    SDK --> SQL[Standalone SQL server]
+    SQL --> Planner[Planner and executor]
+    Planner --> Storage[Heap, indexes and buffer pool]
+    Storage --> Redo[Database and physical redo]
+    SDK --> Cluster[Local Raft cluster]
+    Cluster --> Member[Per-member database, log and snapshots]
+```
 
 StrataDB is a C++20 database engine project. Its storage engine implements a persistent heap with variable-length records, stable record IDs, a typed record codec, and fixed-size pages.
 

@@ -24,3 +24,17 @@ The Replicas tab reads live roles, terms, log and application positions, and lea
 Studio binds only to IPv4 loopback. Its data routes reject cross-origin browser requests and its SQL route opens a read-only engine session. It exports no physical pages, indexes' internal nodes, frame state, private transactions, or raw redo bytes. Query and replica previews show at most 64 rows, catalog lists show at most 100 tables, and each HTTP response is capped at 512 KiB. BIGINT values outside JavaScript's exact integer range are transmitted as decimal strings.
 
 For replicated tables with a general schema, select **SQL SELECT** under **Replicas**, choose a node and consistency mode, and enter a SELECT statement. The result grid uses the replica's actual result schema and shows the applied index. Choose the current leader when requesting quorum consistency. Studio preserves full-width BIGINT values and remains read-only.
+
+## Walkthrough for a local demonstration
+
+Start the disposable demo described above. Use **Catalog** to open inventory and copy its primary index name. In **Query**, run the statement below and select **Explain analyze**. Select the scan and projection operators to compare their reported properties.
+
+```sql
+SELECT item, quantity FROM inventory WHERE id = 2
+```
+
+The expected row is Monitor with quantity 12. Under **Engine**, choose B+ Tree and enter the index name. Select a node and compare its page number with **Physical pages**. The table shows decoded slot counts for heap pages. Select **Buffer frames** to see which pages are resident. Viewing the tree and pages can itself warm the buffer pool. The sample is small enough that a single leaf is expected.
+
+Use **Session admission** to observe admitted readers, an exclusive writer and queue depth. **Redo history** shows the latest server-local write, publication, sync and checkpoint events. Empty history is valid after a clean restart. **Replicas** requires configured replica endpoints. Its snapshot fields are separate from the standalone database. For a three-member run see [local deployment](LOCAL_DEPLOYMENT.md).
+
+For browser verification use `python3 tests/studio_browser.py build/stratadb_server`. Set `CHROME` to an executable path if Chrome is outside the test's search paths. The test creates a fresh profile, starts a disposable SQL server and checks a result, plan selection, catalog and a real metadata page. Capture the query, plan, tree, buffer and cluster screens only after verifying the session against live data.

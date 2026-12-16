@@ -30,6 +30,10 @@ CHECK = """
   document.querySelector('[data-view="catalog"]').click();
   (await wait("#tables button")).click();
   await wait("#schema table");
+  document.querySelector('[data-view="engine"]').click();
+  const tile = await wait(".engine-grid button");
+  tile.click();
+  if (!document.querySelector(".engine-detail").textContent.includes("metadata")) throw Error("wrong page");
   document.documentElement.dataset.browserResult = "passed";
 })().catch(error => document.documentElement.dataset.browserResult = error.message);
 """

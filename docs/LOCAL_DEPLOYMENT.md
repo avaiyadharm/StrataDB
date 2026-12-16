@@ -1,0 +1,54 @@
+# Local Studio deployment
+
+The container runs the standalone server, Studio, and optionally three native replicas in one network namespace. Only the HTTPS gateway is published on host loopback. The standalone SQL database and replicated database are separate. Native SQL, replica clients and UDP peers trust the local environment and use loopback. Keep the container on a dedicated Compose network. General multi-host operation is outside this setup.
+
+## Local credentials
+
+Use a fresh directory outside the repository. The example needs OpenSSL with the `-addext` option. Use a trusted terminal and store the generated credentials in a password manager. The local certificate covers 127.0.0.1.
+
+```sh
+export STRATADB_SECRETS="$(mktemp -d)"
+(
+  umask 077
+  openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=127.0.0.1 \
+    -addext subjectAltName=IP:127.0.0.1 \
+    -keyout "$STRATADB_SECRETS/key.pem" -out "$STRATADB_SECRETS/cert.pem"
+  printf 'studio:%s\n' "$(openssl rand -hex 24)" > "$STRATADB_SECRETS/credentials"
+)
+```
+
+The container runs as UID and GID 10001. Grant that identity read access to the mounted files and traversal of the directory. On Linux with POSIX ACL support use the following commands.
+
+```sh
+setfacl -m u:10001:rx "$STRATADB_SECRETS"
+setfacl -m u:10001:r "$STRATADB_SECRETS"/*
+```
+
+The gateway requires the certificate, private key and single-line username/password file together. HTTP Basic credentials travel over TLS 1.2 or newer. Studio only exposes read operations. The optional unauthenticated native demo remains limited to loopback on a trusted host.
+
+## Run
+
+For standalone mode leave `STRATADB_CLUSTER_ID` unset. To enable the replica processes, generate a UUID once and retain it for the lifetime of the data volume.
+
+```sh
+export STRATADB_CLUSTER_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+docker compose config -q
+docker compose up --build -d
+docker compose ps
+docker compose exec database python3 local.py health
+docker compose restart
+docker compose exec database python3 local.py health
+docker compose down
+```
+
+Wait for the service to become healthy before each probe. Open https://127.0.0.1:7410 using the generated certificate as a trusted local certificate. The health probe verifies the certificate, authenticates, checks SQL telemetry and, in cluster mode, checks for one elected leader. The named volume retains the standalone database and separate member directories across restarts. Keep the same cluster UUID when restarting. Use `docker compose exec database stratadb_remote 7432` for standalone SQL.
+
+## Host verification
+
+With ports 7410, 7432, 17431–17433 and 18431–18433 free, run the disposable smoke test against an existing build.
+
+```sh
+python3 tests/deployment_smoke.py build-studio-readiness-release
+```
+
+This runs the supervisor directly with private temporary credentials, exercises both credential rejection and authenticated health checks, and restarts the SQL server and three replicas. The host test and Compose configuration check passed locally. Container execution needs a running Docker daemon and verification of mounted file permissions on the target host.

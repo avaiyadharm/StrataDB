@@ -44,6 +44,8 @@ def main(executable, crash=False):
                                    consistency="local").rows
 
         try:
+            if not crash:
+                os.environ["STRATADB_TEST_SNAPSHOT_LOSS"] = "1"
             for i in (1, 2, 3):
                 start(i)
             primary = wait_for(lambda: leader(nodes))
@@ -82,6 +84,15 @@ def main(executable, crash=False):
             start(offline)
             assert rows(offline) == ((1, 23), (2, 45))
             wait_for(lambda: nodes[offline].status()[3] >= suffix)
+            if not crash:
+                stop(offline)
+                newer = write(primary, "repeat", "UPDATE items SET amount = 23 WHERE id = 1")
+                assert control(primary, "compact") == ["COMPACTED", str(newer)]
+                start(offline)
+                wait_for(lambda: nodes[offline].status()[3] >= newer)
+                assert len(list(nodes[offline].directory.glob("generation-*/replica.sdb"))) == 1
+                assert len(list(primary.directory.glob("snapshot-*.raftsnap"))) == 1
+                assert rows(offline) == ((1, 23), (2, 45))
             stop(primary.node)
             successor = wait_for(lambda: leader(nodes))
             write(successor, "insert", insert)
@@ -91,6 +102,7 @@ def main(executable, crash=False):
             for i in nodes:
                 assert rows(i) == ((1, 99), (2, 45))
         finally:
+            os.environ.pop("STRATADB_TEST_SNAPSHOT_LOSS", None)
             for i in tuple(nodes):
                 stop(i)
 

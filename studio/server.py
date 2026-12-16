@@ -1,6 +1,9 @@
 """Local StrataDB Studio gateway. All database work runs in the native servers."""
 
 import argparse
+import base64
+import hmac
+import ssl
 import json
 import re
 import sys
@@ -14,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk/python/src"))
 from stratadb import ClusterError, DatabaseError, ProtocolError, connect, connect_cluster
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/": ("index.html", "text/html"), "/studio.js": ("studio.js", "text/javascript"),
+ASSETS = {"/strata.svg": ("strata.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/studio.js": ("studio.js", "text/javascript"),
           "/studio.css": ("studio.css", "text/css")}
 IDENTIFIER = re.compile(r"[a-z_][a-z_0-9]{0,62}")
 
@@ -31,11 +34,16 @@ def browser_value(value):
 
 
 class StudioServer(HTTPServer):
-    def __init__(self, port, sql_port, replica_ports):
-        super().__init__(("127.0.0.1", port), Handler)
+    def __init__(self, port, sql_port, replica_ports, *, credentials=None, context=None, container=False):
+        if bool(credentials) != bool(context) or (container and not credentials):
+            raise ValueError("HTTPS requires both credentials and a TLS context")
+        self.authorization = b"Basic " + base64.b64encode(credentials) if credentials else None
+        self.context = context
+        super().__init__(("0.0.0.0" if container else "127.0.0.1", port), Handler)
         self.sql_port = sql_port
         self.endpoints = tuple(("127.0.0.1", item) for item in replica_ports)
-        self.origin = f"http://127.0.0.1:{self.server_port}"
+        scheme = "https" if context else "http"
+        self.origin = f"{scheme}://127.0.0.1:{self.server_port}"
 
     def server_bind(self):
         # HTTPServer resolves the bound address with getfqdn(). Studio already
@@ -46,10 +54,26 @@ class StudioServer(HTTPServer):
     def get_request(self):
         sock, address = super().get_request()
         sock.settimeout(6)
+        if self.context:
+            try:
+                sock = self.context.wrap_socket(sock, server_side=True)
+            except OSError:
+                sock.close()
+                raise
         return sock, address
 
 
 class Handler(BaseHTTPRequestHandler):
+    def authenticated(self):
+        expected = self.server.authorization
+        if expected is None or hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="StrataDB Studio"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def emit(self, status, body, content_type):
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
@@ -69,14 +93,16 @@ class Handler(BaseHTTPRequestHandler):
         self.emit(status, body, "application/json")
 
     def allowed(self):
-        return (self.headers.get("Host") == self.server.origin.removeprefix("http://")
+        return (self.headers.get("Host") == urlsplit(self.server.origin).netloc
                 and self.headers.get("Origin", self.server.origin) == self.server.origin
                 and self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin"))
 
     def do_GET(self):
+        if not self.authenticated():
+            return
         path = urlsplit(self.path)
         asset = ASSETS.get(path.path)
-        if asset and self.headers.get("Host") == self.server.origin.removeprefix("http://"):
+        if asset and self.headers.get("Host") == urlsplit(self.server.origin).netloc:
             name, content_type = asset
             self.emit(200, (STATIC / name).read_bytes(), content_type)
             return
@@ -86,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         self.operate(lambda: self.read_api(path.path, parse_qs(path.query, max_num_fields=6)))
 
     def do_POST(self):
+        if not self.authenticated():
+            return
         if not self.allowed():
             self.json(403, {"error": "Studio accepts local same-origin requests"})
             return
@@ -113,6 +141,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, payload)
 
     def read_api(self, path, params):
+        if path == "/api/inspect":
+            if set(params) - {"view", "index", "offset"} or any(len(v) != 1 for v in params.values()):
+                raise ValueError("Invalid inspection parameters")
+            view = params.get("view", [""])[0]
+            index = params.get("index", [""])[0]
+            offset = int(params.get("offset", ["0"])[0])
+            with connect(port=self.server.sql_port, timeout=4) as db:
+                rows = db.inspect(view, index=index, offset=offset, limit=32)
+            return {"view": view, "offset": offset, "rows": rows}
         if path in ("/api/catalog", "/api/telemetry"):
             with connect(port=self.server.sql_port, timeout=4) as db:
                 if path.endswith("telemetry"):
@@ -135,7 +172,12 @@ class Handler(BaseHTTPRequestHandler):
                 nodes = []
                 for endpoint in self.server.endpoints:
                     try:
-                        nodes.append({"port": endpoint[1], "status": asdict(cluster.status(endpoint))})
+                        status = asdict(cluster.status(endpoint))
+                        try:
+                            status["snapshot"] = cluster.snapshots(endpoint)
+                        except (ClusterError, OSError, ProtocolError):
+                            status["snapshot"] = None
+                        nodes.append({"port": endpoint[1], "status": status})
                     except (ClusterError, OSError, ProtocolError) as error:
                         nodes.append({"port": endpoint[1], "error": str(error)})
                 return {"nodes": nodes}
@@ -194,13 +236,29 @@ def main():
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument("--sql-port", type=int, default=7432)
     parser.add_argument("--replica-port", type=int, action="append", default=[])
+    parser.add_argument("--tls-cert", type=Path)
+    parser.add_argument("--tls-key", type=Path)
+    parser.add_argument("--credentials", type=Path)
+    parser.add_argument("--container", action="store_true")
     args = parser.parse_args()
+    credentials = context = None
+    if args.container or args.tls_cert or args.tls_key or args.credentials:
+        if not all((args.tls_cert, args.tls_key, args.credentials)):
+            parser.error("Supply certificate, key and credentials together")
+        credentials = args.credentials.read_bytes().rstrip(b"\r\n")
+        user, _, password = credentials.partition(b":")
+        if not user or len(password) < 16 or b"\n" in credentials or b"\r" in credentials:
+            parser.error("Expected one username:password line with a password of at least 16 bytes")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.tls_cert, args.tls_key)
     if not 0 <= args.port <= 65535 or not 1 <= args.sql_port <= 65535:
         parser.error("Invalid port")
     if args.replica_port:
         with connect_cluster(("127.0.0.1", port) for port in args.replica_port):
             pass
-    with StudioServer(args.port, args.sql_port, args.replica_port) as server:
+    with StudioServer(args.port, args.sql_port, args.replica_port, credentials=credentials,
+                      context=context, container=args.container) as server:
         print(server.origin, flush=True)
         try:
             server.serve_forever()

@@ -126,6 +126,20 @@ async function cluster() {
           ["Heartbeats sent", status.heartbeats], ["Dropped datagrams", status.dropped_datagrams],
           ...status.peers.map(peer => [`Peer ${peer.node_id} · next/match`, `${peer.next_index}/${peer.match_index}`])
         ]) metrics.append(element("dt", label), element("dd", String(value)));
+        const snapshot = status.snapshot;
+        if (snapshot) {
+          for (const [key, value] of [
+            ["Snapshot index", snapshot.index], ["Included term", snapshot.term],
+            ["Database bytes at capture", snapshot.database_bytes], ["Retained entries", snapshot.retained],
+            ["Installs since restart", snapshot.installed]
+          ]) metrics.append(element("dt", key), element("dd", String(value)));
+          if (snapshot.expected) metrics.append(element("dt", "Receiving bytes"),
+            element("dd", snapshot.received + "/" + snapshot.expected));
+          for (const tx of snapshot.sending.filter(item => item.total)) {
+            metrics.append(element("dt", "Peer " + tx.peer + " · acknowledged bytes"),
+              element("dd", tx.acknowledged + "/" + tx.total));
+          }
+        }
         box.append(metrics);
         const option = element("option", `Node ${status.replica.node_id}`);
         option.value = node.port;
@@ -162,7 +176,63 @@ byId("replica-form").addEventListener("submit", async event => {
   } catch (error) { signal(target, error.message, true); }
 });
 
-const views = {query: ["Query"], catalog: ["Catalog", catalog], cluster: ["Replicas", cluster]};
+let inspectionRequest = 0;
+let inspectionOffset = 0;
+async function inspectEngine(offset = 0) {
+  const request = ++inspectionRequest;
+  const view = byId("engine-kind").value;
+  const index = view === "tree" ? byId("engine-index").value.trim() : "";
+  const output = byId("engine-data");
+  byId("engine-index-label").hidden = view !== "tree";
+  byId("engine-pager").hidden = true;
+  if (view === "tree" && !index) {
+    signal(output, "Enter an index name from Catalog and choose Refresh.");
+    return;
+  }
+  signal(output, "Reading native engine state…");
+  try {
+    const query = new URLSearchParams({view, offset, index});
+    const {rows} = await api("/api/inspect?" + query);
+    if (request !== inspectionRequest) return;
+    inspectionOffset = offset;
+    output.replaceChildren();
+    if (!rows.length) signal(output, "No more entries.");
+    else {
+      const columns = Object.keys(rows[0]);
+      if (view === "tree" || view === "frames" || view === "pages") {
+        const grid = element("div", undefined, "engine-grid");
+        const detail = element("p", undefined, "engine-detail");
+        for (const row of rows) {
+          const tile = element("button");
+          const id = view === "frames" ? "Frame " + row.frame : "Page " + row.page;
+          const kind = view === "tree" ? (row.leaf ? "Leaf" : "Branch") :
+            view === "pages" ? row.type : row.page == null ? "Empty" : "Page " + row.page;
+          tile.append(element("strong", id), element("code", kind));
+          tile.addEventListener("click", () => {
+            for (const other of grid.children) other.setAttribute("aria-pressed", String(tile === other));
+            detail.textContent = columns.map(key => key + " · " + (row[key] ?? "—")).join("    ");
+          });
+          grid.append(tile);
+        }
+        grid.firstElementChild.click();
+        output.append(grid, detail);
+      }
+      output.append(table(columns, rows.map(row => columns.map(key => row[key]))));
+    }
+    byId("engine-pager").hidden = !offset && rows.length < 32;
+    byId("engine-prev").disabled = offset === 0;
+    byId("engine-next").disabled = rows.length < 32 || (view === "tree" && offset >= 224);
+    byId("engine-position").textContent = "Offset " + offset + (view === "tree" ? " · first 256 nodes" : "");
+  } catch (error) {
+    if (request === inspectionRequest) signal(output, error.message, true);
+  }
+}
+byId("inspect-form").addEventListener("submit", event => { event.preventDefault(); inspectEngine(); });
+byId("engine-kind").addEventListener("change", () => inspectEngine());
+byId("engine-prev").addEventListener("click", () => inspectEngine(Math.max(0, inspectionOffset - 32)));
+byId("engine-next").addEventListener("click", () => inspectEngine(inspectionOffset + 32));
+
+const views = {engine: ["Engine", inspectEngine], query: ["Query"], catalog: ["Catalog", catalog], cluster: ["Replicas", cluster]};
 document.querySelectorAll("nav button").forEach(button => button.addEventListener("click", () => {
   const section = button.dataset.view;
   for (const name of Object.keys(views)) byId(`${name}-view`).hidden = name !== section;

@@ -1,0 +1,13 @@
+*
+!CMakeLists.txt
+!engine/
+!examples/
+!studio/
+!sdk/
+!deploy/
+**/__pycache__
+**/*.sdb
+**/*.key
+**/*.pem
+**/build
+**/*.egg-info

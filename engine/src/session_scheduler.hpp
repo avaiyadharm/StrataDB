@@ -53,7 +53,20 @@ public:
         if (!ready) throw std::runtime_error("Session admission timed out");
         if (read) ++readers_;
         else writer_ = true;
+        ++admissions_;
         return Lease(*this, read);
+    }
+
+    struct Snapshot {
+        std::size_t readers;
+        bool writer;
+        std::size_t waiting;
+        std::uint64_t admissions;
+    };
+
+    Snapshot snapshot() {
+        std::lock_guard lock(mutex_);
+        return {readers_, writer_, queue_.size(), admissions_};
     }
 
     std::size_t waiting() {
@@ -72,6 +85,7 @@ private:
     std::mutex mutex_;
     std::condition_variable_any changed_;
     std::deque<std::uint64_t> queue_;
+    std::uint64_t admissions_ = 0;
     std::uint64_t next_ticket_ = 0;
     std::size_t readers_ = 0;
     bool writer_ = false;

@@ -1,6 +1,9 @@
 #include "stratadb/net/protocol.hpp"
 #include "stratadb/relational/session.hpp"
 
+#include "stratadb/storage/disk_manager.hpp"
+
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -39,7 +42,43 @@ void signal_handler(int) {
     throw std::system_error(errno, std::generic_category(), operation);
 }
 
+class RedoHistory final : public storage::DiskIo {
+    struct Event {
+        std::string_view name;
+        std::int64_t elapsed_ms;
+    };
+    std::mutex mutex_;
+    std::array<Event, 128> events_{};
+    std::uint64_t sequence_ = 0;
+    const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+public:
+    void transaction_event(std::string_view event) override {
+        // Keep only static engine labels. Never retain caller buffers or SQL.
+        for (const auto label : {"before_wal_write", "after_wal_publish", "after_data_sync",
+                                 "redo_replay_begin", "redo_replay_complete", "checkpoint_complete"}) {
+            if (event != label) continue;
+            std::lock_guard lock(mutex_);
+            const auto age = std::chrono::steady_clock::now() - started_;
+            events_[sequence_++ % events_.size()] = {label, std::chrono::duration_cast<std::chrono::milliseconds>(age).count()};
+            return;
+        }
+    }
+
+    Database::Inspection inspect(std::uint32_t offset, std::uint32_t limit) {
+        std::lock_guard lock(mutex_);
+        Database::Inspection result{{"sequence", "elapsed_ms", "event"}, {}};
+        const auto count = std::min<std::uint64_t>(sequence_, events_.size());
+        for (std::uint64_t i = offset; i < count && result.rows.size() < limit; ++i) {
+            const auto number = sequence_ - i;
+            const auto& event = events_[(number - 1) % events_.size()];
+            result.rows.push_back({static_cast<std::int64_t>(number), event.elapsed_ms, std::string(event.name)});
+        }
+        return result;
+    }
+};
+
 struct Telemetry {
+    std::shared_ptr<RedoHistory> history = std::make_shared<RedoHistory>();
     std::atomic<std::uint64_t> connections{0};
     std::atomic<std::uint64_t> active{0};
     std::atomic<std::uint64_t> refused{0};
@@ -116,7 +155,26 @@ void serve(Database& database, int fd, Telemetry& telemetry) {
                 ++telemetry.rows;
                 return true;
             };
-            if (frame->type == Message::telemetry) {
+            if (frame->type == Message::inspect) {
+                const auto view = in.string();
+                const auto args = in.row(3);
+                in.end();
+                if (args.size() != 3 || !std::holds_alternative<std::string>(args[0]) ||
+                    !std::holds_alternative<std::int64_t>(args[1]) || !std::holds_alternative<std::int64_t>(args[2])) {
+                    throw ProtocolError("Expected index name, offset and limit");
+                }
+                const auto offset = std::get<std::int64_t>(args[1]);
+                const auto limit = std::get<std::int64_t>(args[2]);
+                if (offset < 0 || offset > UINT32_MAX || limit < 1 || limit > 64) {
+                    throw ProtocolError("Invalid inspection bounds");
+                }
+                const auto first = static_cast<std::uint32_t>(offset);
+                const auto count = static_cast<std::uint32_t>(limit);
+                auto result = view == "redo" ? telemetry.history->inspect(first, count) :
+                    database.inspect(view, std::get<std::string>(args[0]), first, count);
+                send_columns(result.columns);
+                for (auto& row : result.rows) send_row(std::move(row));
+            } else if (frame->type == Message::telemetry) {
                 in.end();
                 send_response(fd, Message::columns, request, metric_columns(), telemetry);
                 const auto number = [](const auto& counter) { return static_cast<std::int64_t>(counter.load()); };
@@ -235,7 +293,7 @@ unsigned number(std::string_view input, unsigned maximum) {
     return value;
 }
 
-void run(Database& database, unsigned port, unsigned count) {
+void run(Database& database, unsigned port, unsigned count, Telemetry& telemetry) {
     Socket listener(::socket(AF_INET, SOCK_STREAM, 0));
     if (listener.get() < 0) fail("create TCP listener");
     const int reuse = 1;
@@ -262,7 +320,6 @@ void run(Database& database, unsigned port, unsigned count) {
     if (::sigaction(SIGTERM, &handler, nullptr) != 0 || ::sigaction(SIGINT, &handler, nullptr) != 0) {
         fail("install shutdown signal handlers");
     }
-    Telemetry telemetry;
     Workers workers(database, telemetry, count);
     std::cout << "READY " << ntohs(address.sin_port) << std::endl;
     pollfd sockets[] = {{listener.get(), POLLIN, 0}, {pipe_read.get(), POLLIN, 0}};
@@ -290,8 +347,9 @@ int main(int argc, char** argv) {
         const auto port = argc >= 3 ? number(argv[2], 65535) : 7432;
         const auto workers = argc == 4 ? number(argv[3], 64) : 8;
         if (workers == 0) throw std::invalid_argument("At least one worker is required");
-        Database database(argv[1]);
-        run(database, port, workers);
+        Telemetry telemetry;
+        Database database(argv[1], 64, telemetry.history);
+        run(database, port, workers, telemetry);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

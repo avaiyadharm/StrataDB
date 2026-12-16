@@ -163,7 +163,9 @@ void recover_redo(const std::filesystem::path& path, int database, DiskIo& io,
     if (appended != final) throw CorruptionError("WAL omits allocated pages");
     const File directory(open_directory(log));
     sync_file(io, directory.fd);
+    io.transaction_event("redo_replay_begin");
     checkpoint(io, directory.fd, database, log, bytes, count);
+    io.transaction_event("redo_replay_complete");
 }
 
 void commit_redo(const std::filesystem::path& path, int database, DiskIo& io,
@@ -206,6 +208,7 @@ void commit_redo(const std::filesystem::path& path, int database, DiskIo& io,
     sync_file(io, directory.fd);
     io.transaction_event("after_wal_publish");
     checkpoint(io, directory.fd, database, log, bytes, count);
+    io.transaction_event("checkpoint_complete");
 }
 
 }  // namespace stratadb::storage

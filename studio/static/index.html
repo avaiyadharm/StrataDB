@@ -37,9 +37,11 @@
       <div class="title"><div><h1>Replicas</h1><p>Inspect live roles, application progress, and replicated rows.</p></div><button id="cluster-refresh">Refresh</button></div>
       <div id="nodes" class="nodes" aria-live="polite"></div>
       <section class="panel">
-        <div class="panel-heading">Replicated rows</div>
+        <div class="panel-heading">Read replicated data</div>
         <form id="replica-form" class="actions read-form"><label>Node <select id="replica-port" required></select></label>
-          <label>Table <input id="replica-table" required pattern="[a-z_][a-z_0-9]{0,62}" placeholder="items"></label>
+          <label>Input <select id="replica-source"><option value="table">Table preview</option><option value="sql">SQL SELECT</option></select></label>
+          <label id="replica-table-field">Table <input id="replica-table" required pattern="[a-z_][a-z_0-9]{0,62}" placeholder="items"></label>
+          <label id="replica-sql-field" hidden>Statement <input id="replica-sql" disabled placeholder="SELECT * FROM items"></label>
           <label>Consistency <select id="consistency"><option value="local">Local · may be stale</option><option value="quorum">Quorum confirmed</option></select></label>
           <button type="submit" class="primary">Read rows</button></form>
         <div id="replica-rows" class="result-content subtle" aria-live="polite">Select a replica and table.</div>

@@ -1,6 +1,7 @@
 #include "stratadb/raft/database_machine.hpp"
 #include "stratadb/raft/file_storage.hpp"
 #include "stratadb/raft/rpc.hpp"
+#include "stratadb/relational/sql.hpp"
 #include "replica_endpoint.hpp"
 
 #include <algorithm>
@@ -88,12 +89,13 @@ std::string_view role_name(Role role) {
 class Replica {
 public:
     Replica(NodeId id, const std::filesystem::path& root, std::array<std::uint16_t, 3> ports,
-            std::uint16_t client_port)
-        : id_(id), peers_(ports), state_file_(root / "state.raft"), store_(state_file_),
-          node_({id, voters}, store_, now(), std::random_device{}(), {200, 400, 35, 1}),
-          machine_(root / "replica.sdb"), endpoint_(client_port) {
-        if (machine_.applied() > node_.log().size() || std::ranges::any_of(node_.log(), [](const Entry& entry) {
-                return entry.payload.size() > command_limit;
+            std::uint16_t client_port, std::string cluster_uuid)
+        : id_(id), peers_(ports), cluster_uuid_(std::move(cluster_uuid)),
+          state_file_(root / "state.raft"), store_(state_file_, cluster_uuid_),
+          node_(initialize_membership(root), store_, now(), std::random_device{}(), {200, 400, 35, 1}),
+          machine_(root / "replica.sdb", {}, cluster_uuid_, id_), endpoint_(client_port) {
+        if (machine_.applied() > node_.log().size() || std::ranges::any_of(node_.log(), [this](const Entry& entry) {
+                return entry.payload.size() > command_limit - cluster_uuid_.size();
             })) throw std::runtime_error("Replica database or log does not match this transport configuration");
         if (::fcntl(socket_.fd, F_SETFL, O_NONBLOCK) != 0 || ::fcntl(socket_.fd, F_SETFD, FD_CLOEXEC) != 0) {
             fail("configure peer socket");
@@ -131,10 +133,10 @@ public:
                         std::cout << "COMMITTED " << index << ' '
                                   << (result == ApplyResult::applied ? "applied" : "no_change") << std::endl;
                     } else if (pending_->table) {
-                        rows(pending_->ticket, *pending_->table, true);
+                        if (pending_->sql) sql_rows(pending_->ticket, *pending_->table, pending_->parameters, true);
+                        else rows(pending_->ticket, *pending_->table, true);
                     } else {
-                        endpoint_.reply(pending_->ticket, response(
-                            result == ApplyResult::applied ? Status::committed : Status::no_change, index));
+                        acknowledge(pending_->ticket, result, index);
                     }
                     pending_.reset();
                 }
@@ -150,12 +152,25 @@ public:
     }
 
 private:
+    Membership initialize_membership(const std::filesystem::path& root) {
+        const Membership membership{id_, voters};
+        if (!cluster_uuid_.empty() && !std::filesystem::exists(std::filesystem::symlink_status(state_file_))) {
+            if (std::filesystem::exists(std::filesystem::symlink_status(root / "replica.sdb"))) {
+                throw std::runtime_error("Refusing to assign a cluster UUID to an existing replica database");
+            }
+            store_.save(membership, {});
+        }
+        return membership;
+    }
+
     struct Pending {
         Index index;
         Term term;
         Endpoint::Ticket ticket = 0;
         Millis deadline = 0;
         std::optional<std::string> table{};
+        bool sql = false;
+        stratadb::relational::Row parameters{};
     };
 
     net::Encoder response(Status code, Index index) const {
@@ -172,6 +187,19 @@ private:
         auto out = response(code, index);
         out.string(message);
         endpoint_.reply(ticket, std::move(out));
+    }
+
+    void acknowledge(Endpoint::Ticket ticket, ApplyResult result, Index index) {
+        switch (result) {
+        case ApplyResult::applied: endpoint_.reply(ticket, response(Status::committed, index)); return;
+        case ApplyResult::no_change: endpoint_.reply(ticket, response(Status::no_change, index)); return;
+        case ApplyResult::rejected: error(ticket, Status::rejected, "A statement failed. The batch was rolled back", index); return;
+        case ApplyResult::conflict: error(ticket, Status::identity_conflict, "Request identity already has a different batch", index); return;
+        case ApplyResult::stale: error(ticket, Status::stale_request, "Request outcome is older than the retained receipt", index); return;
+        case ApplyResult::gap: error(ticket, Status::sequence_gap, "Request sequence must immediately follow the latest receipt", index); return;
+        case ApplyResult::full: error(ticket, Status::resource_exhausted, "Durable client identity capacity reached", index); return;
+        case ApplyResult::already_applied: throw std::logic_error("Fresh proposal already applied");
+        }
     }
 
     void status(Endpoint::Ticket ticket) {
@@ -207,10 +235,30 @@ private:
         }
     }
 
+    void sql_rows(Endpoint::Ticket ticket, const std::string& sql, const stratadb::relational::Row& params, bool quorum) {
+        try {
+            const auto found = machine_.inspect_sql(sql, params);
+            auto out = response(Status::ok, machine_.applied());
+            out.u8(quorum ? 1 : 0);
+            out.u8(found.truncated ? 1 : 0);
+            out.columns(found.columns);
+            out.u32(static_cast<std::uint32_t>(found.rows.size()));
+            for (const auto& row : found.rows) out.row(row);
+            endpoint_.reply(ticket, std::move(out));
+        } catch (const std::invalid_argument& e) {
+            error(ticket, Status::rejected, e.what());
+        } catch (const stratadb::relational::SqlError& e) {
+            error(ticket, Status::rejected, e.what());
+        } catch (const std::length_error& e) {
+            error(ticket, Status::resource_exhausted, e.what());
+        }
+    }
+
     void dispatch(Endpoint::Ticket ticket, net::Decoder& input) {
         Operation op;
         std::string payload;
         std::optional<std::string> table;
+        stratadb::relational::Row parameters;
         try {
             op = static_cast<Operation>(input.u8());
             switch (op) {
@@ -226,6 +274,26 @@ private:
                 payload = encode_mutation({kind, std::move(name), key, input.string()});
                 break;
             }
+            case Operation::sql_batch: {
+                const auto client = input.string();
+                const auto sequence = std::bit_cast<std::int64_t>(input.u64());
+                const auto count = input.u8();
+                if (!count || count > sql_batch_limit) throw std::invalid_argument("Batch must contain 1–8 statements");
+                std::vector<stratadb::relational::Row> operations;
+                for (std::uint8_t i = 0; i < count; ++i) {
+                    const auto source = input.string();
+                    operations.push_back(stratadb::relational::compile_replicated_sql(source, input.row(64)));
+                }
+                payload = encode_sql_batch(client, sequence, operations);
+                break;
+            }
+            case Operation::local_sql: case Operation::quorum_sql:
+                table = input.string();
+                parameters = input.row(64);
+                if (!stratadb::relational::sql_is_streaming_select(*table, parameters)) {
+                    throw std::invalid_argument("Clustered SQL read requires a SELECT");
+                }
+                break;
             default: throw std::invalid_argument("Unsupported replica client operation");
             }
             input.end();
@@ -235,9 +303,16 @@ private:
         } catch (const std::invalid_argument& e) {
             error(ticket, Status::rejected, e.what());
             return;
+        } catch (const stratadb::relational::SqlError& e) {
+            error(ticket, Status::rejected, e.what());
+            return;
+        } catch (const std::length_error& e) {
+            error(ticket, Status::resource_exhausted, e.what());
+            return;
         }
         if (op == Operation::status) { status(ticket); return; }
         if (op == Operation::local_rows) { rows(ticket, *table, false); return; }
+        if (op == Operation::local_sql) { sql_rows(ticket, *table, parameters, false); return; }
         if (node_.role() != Role::leader) {
             error(ticket, Status::not_leader, "This replica is not the leader");
             return;
@@ -247,13 +322,16 @@ private:
             return;
         }
         const auto index = table ? node_.propose_barrier() : node_.propose(std::move(payload));
-        pending_ = Pending{index.value(), node_.term(), ticket, now() + 3000, std::move(table)};
+        pending_ = Pending{index.value(), node_.term(), ticket, now() + 3000, std::move(table),
+                           op == Operation::quorum_sql, std::move(parameters)};
     }
 
     void send(const std::vector<Message>& messages) {
         for (const auto& message : messages) {
             if (const auto* append = std::get_if<Append>(&message.rpc); append && append->entries.empty()) ++heartbeats_;
-            const auto bytes = encode_rpc(message);
+            auto bytes = encode_rpc(message);
+            const auto uuid = std::as_bytes(std::span(cluster_uuid_));
+            bytes.insert(bytes.begin(), uuid.begin(), uuid.end());
             if (bytes.size() > datagram_limit) throw std::length_error("Oversized replica datagram");
             const auto peer = address(peers_.at(message.to - 1));
             if (::sendto(socket_.fd, bytes.data(), bytes.size(), 0,
@@ -274,8 +352,14 @@ private:
             }
             if (static_cast<std::size_t>(size) > datagram_limit || source.sin_family != AF_INET ||
                 source.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) { ++dropped_; continue; }
+            auto packet = std::span<const std::byte>(bytes).first(static_cast<std::size_t>(size));
+            const auto uuid = std::as_bytes(std::span(cluster_uuid_));
+            if (packet.size() < uuid.size() || !std::ranges::equal(packet.first(uuid.size()), uuid)) {
+                ++dropped_;
+                continue;
+            }
             std::optional<Message> message;
-            try { message = decode_rpc(std::span(bytes).first(static_cast<std::size_t>(size))); }
+            try { message = decode_rpc(packet.subspan(uuid.size())); }
             catch (const std::invalid_argument&) { ++dropped_; continue; }
             if (message->from > voters.size() || message->to != id_ ||
                 htons(peers_[message->from - 1]) != source.sin_port) { ++dropped_; continue; }
@@ -379,6 +463,7 @@ private:
 
     NodeId id_;
     std::array<std::uint16_t, 3> peers_;
+    std::string cluster_uuid_;
     std::filesystem::path state_file_;
     FileStorage store_;
     Node node_;
@@ -397,8 +482,8 @@ private:
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 6 && argc != 7) {
-            throw std::invalid_argument("usage: stratadb_replica NODE DIRECTORY PORT1 PORT2 PORT3 [CLIENT_PORT]");
+        if (argc < 6 || argc > 9) {
+            throw std::invalid_argument("usage: stratadb_replica NODE DIRECTORY PORT1 PORT2 PORT3 [CLIENT_PORT] [--cluster-id UUID]");
         }
         const auto id = number(argv[1], 3);
         std::array<std::uint16_t, 3> ports{};
@@ -406,11 +491,23 @@ int main(int argc, char** argv) {
         auto sorted = ports;
         std::ranges::sort(sorted);
         if (std::ranges::adjacent_find(sorted) != sorted.end()) throw std::invalid_argument("Peer ports must be distinct");
-        const auto client_port = argc == 7 ? static_cast<std::uint16_t>(number(argv[6], 65535)) : std::uint16_t{0};
+        int arg = 6;
+        std::uint16_t client_port = 0;
+        if (arg < argc && std::string_view(argv[arg]) != "--cluster-id") {
+            client_port = static_cast<std::uint16_t>(number(argv[arg++], 65535));
+        }
+        std::string cluster_uuid;
+        if (arg < argc) {
+            if (argc - arg != 2 || std::string_view(argv[arg]) != "--cluster-id") {
+                throw std::invalid_argument("Expected --cluster-id UUID after the ports");
+            }
+            cluster_uuid = argv[arg + 1];
+            validate_cluster_uuid(cluster_uuid);
+        }
         if (std::ranges::find(ports, client_port) != ports.end()) {
             throw std::invalid_argument("Client port must be distinct from peer ports");
         }
-        Replica replica(id, argv[2], ports, client_port);
+        Replica replica(id, argv[2], ports, client_port, std::move(cluster_uuid));
         replica.run();
         return 0;
     } catch (const std::exception& error) {

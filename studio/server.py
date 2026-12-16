@@ -82,10 +82,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             self.json(403, {"error": "Studio accepts local same-origin requests"})
             return
-        if self.path != "/api/query":
+        if self.path == "/api/replica/sql":
+            self.operate(self.replica_query_api)
+        elif self.path == "/api/query":
+            self.operate(self.query_api)
+        else:
             self.json(404, {"error": "Unknown Studio endpoint"})
-            return
-        self.operate(self.query_api)
 
     def operate(self, action):
         try:
@@ -139,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
     def no_cluster():
         raise ValueError("No replica client endpoints configured")
 
-    def query_api(self):
+    def read_query_json(self):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Expected a JSON request")
         length = int(self.headers.get("Content-Length", "0"))
@@ -151,6 +153,20 @@ class Handler(BaseHTTPRequestHandler):
         sql = data["sql"].strip()
         if not re.match(r"SELECT\b", sql, re.IGNORECASE):
             raise ValueError("Studio accepts SELECT statements only")
+        return data, sql
+
+    def replica_query_api(self):
+        data, sql = self.read_query_json()
+        port = data.get("port")
+        if type(port) is not int:
+            raise ValueError("Choose a configured replica endpoint")
+        endpoint = "127.0.0.1", port
+        consistency = data.get("consistency", "local")
+        with connect_cluster(self.server.endpoints, timeout=4) as cluster:
+            return asdict(cluster.read_sql(endpoint, sql, consistency=consistency))
+
+    def query_api(self):
+        data, sql = self.read_query_json()
         mode = data.get("mode", "query")
         if mode not in ("query", "plan", "analyze"):
             raise ValueError("Unsupported query mode")

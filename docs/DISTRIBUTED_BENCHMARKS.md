@@ -38,3 +38,20 @@ cmake --build build-release --target raft_storage_bench
 ```
 
 [Raw state image measurements](../benchmarks/results/replication/state_image_scale.csv)
+
+## Replicated SQL batches
+
+A local Release run on macOS x86-64 with Apple Clang 21 and Python 3.13 used three native replicas with independent durable data files and a shared cluster UUID. Each workload inserted the same 60 sequential BIGINT keys and short strings. Each acknowledgment waited for majority commitment and local durable application. The benchmark confirmed identical final rows on all three replicas with bounded SQL reads.
+
+| Rows per request | Requests | Request median | Throughput |
+| ---: | ---: | ---: | ---: |
+| 1 | 60 | 37.440 ms | 25.945 rows/s |
+| 4 | 15 | 37.626 ms | 105.358 rows/s |
+
+The roughly 4.1× throughput difference is for this short loopback run. A four-row request amortizes consensus and durability work across four mutations. The table compares per-request latency and row throughput separately. It provides no cross-host or peak-memory estimate, and 15 batched requests do not justify a tail-latency claim.
+
+```sh
+python3 benchmarks/replicated_sql_bench.py ./build-release/stratadb_replica
+```
+
+[Raw SQL batch measurements](../benchmarks/results/replication/sql_batches.csv)

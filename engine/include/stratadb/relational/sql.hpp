@@ -28,6 +28,10 @@ enum class SqlMode { read, write, begin_write, begin_read, commit, rollback };
 SqlMode sql_mode(std::string_view sql, std::span<const Value> parameters = {});
 bool sql_is_streaming_select(std::string_view sql, std::span<const Value> parameters = {});
 
+// Canonical logical operations for the deterministic replicated subset.
+Row compile_replicated_sql(std::string_view sql, std::span<const Value> parameters = {});
+void apply_replicated_sql(Database& database, const Row& operation);
+
 SqlResult execute_sql(Database& database, std::string_view sql, bool force_scan = false, std::span<const Value> parameters = {},
                       std::stop_token stop = {});
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 class Replica:
-    def __init__(self, executable, root, node, ports, client_port=None):
+    def __init__(self, executable, root, node, ports, client_port=None, cluster_uuid=None):
         self.node = node
         self.directory = root / str(node)
         self.directory.mkdir(exist_ok=True)
@@ -19,6 +19,8 @@ class Replica:
         command = [executable, str(node), str(self.directory), *map(str, ports)]
         if client_port is not None:
             command.append(str(client_port))
+        if cluster_uuid is not None:
+            command.extend(("--cluster-id", cluster_uuid))
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,

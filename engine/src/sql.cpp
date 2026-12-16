@@ -898,6 +898,119 @@ bool sql_is_streaming_select(std::string_view sql, std::span<const Value> parame
     return parse_statement(sql, parameters).command == Command::select;
 }
 
+namespace {
+enum class LogicalOp : std::int32_t { create = 1, insert = 2, update = 3, erase = 4,
+                                      create_index = 5, drop_index = 6, drop_table = 7 };
+
+std::int64_t replica_key(const Value& value) {
+    if (const auto* big = std::get_if<std::int64_t>(&value)) return *big;
+    if (const auto* small = std::get_if<std::int32_t>(&value)) return *small;
+    throw std::invalid_argument("Replicated mutation requires an integer primary key");
+}
+
+Predicate replica_predicate(Database& db, std::string_view name, const Row& operation) {
+    const auto& column = std::get<std::string>(operation.at(2));
+    const auto table = db.table(name);
+    const auto found = std::ranges::find(table.columns, column, &Column::name);
+    if (found == table.columns.end() || !found->primary ||
+        (found->type != Type::integer && found->type != Type::bigint)) {
+        throw std::invalid_argument("Replicated mutation must address the integer primary key");
+    }
+    return {column, Compare::equal, std::get<std::int64_t>(operation.at(3))};
+}
+}  // namespace
+
+Row compile_replicated_sql(std::string_view sql, std::span<const Value> parameters) {
+    const auto parsed = parse_statement(sql, parameters);
+    const auto head = [&](LogicalOp op, std::string name) {
+        return Row{static_cast<std::int32_t>(op), std::move(name)};
+    };
+    switch (parsed.command) {
+    case Command::create_table: {
+        auto result = head(LogicalOp::create, parsed.table);
+        if (parsed.schema.size() > 16) throw std::invalid_argument("Replicated schemas are limited to 16 columns");
+        std::size_t text_capacity = 0;
+        for (const auto& col : parsed.schema) {
+            text_capacity += col.length;
+            result.insert(result.end(), {col.name, static_cast<std::int32_t>(col.type),
+                static_cast<std::int64_t>(col.length), col.nullable, col.primary, col.unique});
+        }
+        if (text_capacity > 2048) throw std::invalid_argument("Replicated schemas are limited to 2048 VARCHAR bytes per row");
+        return result;
+    }
+    case Command::insert: {
+        if (!parsed.projection.empty() || parsed.rows.size() != 1) {
+            throw std::invalid_argument("Use one positional VALUES row per replicated INSERT");
+        }
+        auto result = head(LogicalOp::insert, parsed.table);
+        result.insert(result.end(), parsed.rows[0].begin(), parsed.rows[0].end());
+        return result;
+    }
+    case Command::update: case Command::erase: {
+        const auto& filter = parsed.filter;
+        if (!filter || filter->op != Op::eq || filter->args[0]->op != Op::column ||
+            !filter->args[0]->qualifier.empty() || filter->args[1]->op != Op::constant) {
+            throw std::invalid_argument("Use WHERE primary_key = literal or parameter");
+        }
+        auto result = head(parsed.command == Command::update ? LogicalOp::update : LogicalOp::erase, parsed.table);
+        result.insert(result.end(), {filter->args[0]->name, replica_key(filter->args[1]->value)});
+        if (parsed.command == Command::update) {
+            if (parsed.assignments.size() != 1 || parsed.assignments[0].expr->op != Op::constant) {
+                throw std::invalid_argument("Use one literal or parameter assignment in replicated UPDATE");
+            }
+            result.insert(result.end(), {parsed.assignments[0].alias, parsed.assignments[0].expr->value});
+        }
+        return result;
+    }
+    case Command::create_index: {
+        auto result = head(LogicalOp::create_index, parsed.table);
+        result.insert(result.end(), {parsed.index, parsed.column});
+        return result;
+    }
+    case Command::drop_index: return head(LogicalOp::drop_index, parsed.index);
+    case Command::drop_table: return head(LogicalOp::drop_table, parsed.table);
+    default: throw std::invalid_argument("Statement is outside the deterministic replicated write subset");
+    }
+}
+
+void apply_replicated_sql(Database& database, const Row& operation) {
+    const auto kind = static_cast<LogicalOp>(std::get<std::int32_t>(operation.at(0)));
+    const auto& target = std::get<std::string>(operation.at(1));
+    switch (kind) {
+    case LogicalOp::create: {
+        if (operation.size() < 8 || (operation.size() - 2) % 6 != 0) {
+            throw std::logic_error("Malformed canonical table definition");
+        }
+        std::vector<Column> columns;
+        for (std::size_t i = 2; i < operation.size(); i += 6) {
+            const auto length = std::get<std::int64_t>(operation.at(i + 2));
+            if (!std::in_range<std::uint32_t>(length)) throw std::logic_error("Invalid canonical column length");
+            columns.push_back({std::get<std::string>(operation.at(i)),
+                static_cast<Type>(std::get<std::int32_t>(operation.at(i + 1))), static_cast<std::uint32_t>(length),
+                std::get<bool>(operation.at(i + 3)), std::get<bool>(operation.at(i + 4)), std::get<bool>(operation.at(i + 5))});
+        }
+        database.create_table(target, std::move(columns));
+        return;
+    }
+    case LogicalOp::insert:
+        database.insert(target, Row(operation.begin() + 2, operation.end()));
+        return;
+    case LogicalOp::update:
+        database.update(target, std::get<std::string>(operation.at(4)), operation.at(5),
+                        replica_predicate(database, target, operation));
+        return;
+    case LogicalOp::erase:
+        database.erase(target, replica_predicate(database, target, operation));
+        return;
+    case LogicalOp::create_index:
+        database.create_index(std::get<std::string>(operation.at(2)), target, std::get<std::string>(operation.at(3)));
+        return;
+    case LogicalOp::drop_index: database.drop_index(target); return;
+    case LogicalOp::drop_table: database.drop_table(target); return;
+    }
+    throw std::logic_error("Unknown canonical SQL operation");
+}
+
 SqlResult execute_sql(Database& database, std::string_view sql, bool force_scan, std::span<const Value> parameters, std::stop_token stop) {
     Statement command = [&] {
         try {

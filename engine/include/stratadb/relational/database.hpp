@@ -109,7 +109,17 @@ private:
     friend class Session;
     friend class stratadb::raft::DatabaseMachine;
     std::uint64_t replica_applied_index() const;
+    void bind_replica_identity(std::string_view uuid, std::uint32_t node);
     void advance_replica_index(std::uint64_t index);
+    struct ReplicaReceipt {
+        std::int64_t sequence;
+        std::uint64_t index;
+        std::string command;
+        bool accepted;
+    };
+    std::optional<ReplicaReceipt> replica_receipt(std::string_view client) const;
+    bool replica_receipts_full() const;
+    void put_replica_receipt(std::string client, ReplicaReceipt receipt);
     Database(std::shared_ptr<Impl> impl, std::shared_ptr<const void> identity);
     const std::shared_ptr<const void>& identity() const;
     SessionScheduler& scheduler();

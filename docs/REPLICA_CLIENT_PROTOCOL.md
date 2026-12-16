@@ -23,4 +23,14 @@ A row reply adds mode u8 (local 0, quorum 1), truncated u8, row count u32, and t
 
 A quorum read appends a fresh barrier in the current term. The replica waits for majority commitment and local application before inspecting rows on the same event loop. This orders the inspected state after the committed prefix through the barrier. Followers reject the request, and a leader without a quorum returns unavailable if its fresh barrier fails to complete within three seconds. Local inspection can succeed without a quorum and may be stale. The two modes never fall back to each other.
 
-There is one outstanding mutating proposal or quorum barrier per replica. Resource exhaustion and an explicit not-leader response reject the current request before proposing it. If a mutation loses leadership, times out after submission, or loses its transport reply, its final outcome may be unknown. There is no durable request deduplication. Do not automatically replay uncertain writes. The client never follows endpoint addresses supplied over the wire.
+There is one outstanding mutating proposal or quorum barrier per replica. Resource exhaustion and an explicit not-leader response reject the current request before proposing it. If a mutation loses leadership, times out after submission, or loses its transport reply, its final outcome may be unknown. Legacy typed mutations have no durable request deduplication. Do not automatically replay uncertain writes. The client never follows endpoint addresses supplied over the wire.
+
+## SQL operations
+
+| Operation byte | Remaining request payload |
+| --- | --- |
+| 5 | Client ID string, positive sequence i64, statement count u8, then each SQL string and typed parameter row |
+| 6 | Local SQL SELECT, SQL string and typed parameter row |
+| 7 | Quorum SQL SELECT, SQL string and typed parameter row |
+
+In SQL SELECT replies the existing mode and truncation bytes are followed by a column-name vector before the row count. Each parameter row is limited to 64 typed values. Write batches use the existing COMMITTED outcome. They add `IDENTITY_CONFLICT` (8), `STALE_REQUEST` (9), and `SEQUENCE_GAP` (10). A deterministic rolled-back batch returns `REJECTED` with a nonzero index. A syntactic or unsupported pre-proposal rejection has index zero. Status and fixed-schema operations retain their existing layouts. See [clustered SQL and request receipts](DISTRIBUTED_SQL.md) for retry semantics.

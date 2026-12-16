@@ -81,7 +81,7 @@ endforeach()
 add_executable(stratadb_replication_tests replication_tests.cpp)
 target_link_libraries(stratadb_replication_tests PRIVATE stratadb_replication)
 stratadb_compiler_options(stratadb_replication_tests)
-foreach(test convergence recovery)
+foreach(test convergence recovery batch_recovery)
     add_test(NAME replication.${test} COMMAND stratadb_replication_tests ${test})
     set_tests_properties(replication.${test} PROPERTIES TIMEOUT 45)
 endforeach()
@@ -98,6 +98,10 @@ if(Python3_Interpreter_FOUND)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/replica_client.py"
             $<TARGET_FILE:stratadb_replica>)
     set_tests_properties(replication.client PROPERTIES TIMEOUT 45)
+    add_test(NAME replication.sql
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/replica_sql.py"
+            $<TARGET_FILE:stratadb_replica>)
+    set_tests_properties(replication.sql PROPERTIES TIMEOUT 45)
     add_test(NAME studio.integration
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_integration.py"
             $<TARGET_FILE:stratadb_server>)

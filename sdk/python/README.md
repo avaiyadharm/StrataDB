@@ -45,3 +45,20 @@ with connect_cluster(endpoints) as cluster:
 ```
 
 The cluster mode supports fixed-schema typed CRUD. It opens one connection per request, validates the endpoint against the configured list, and never resubmits a mutation automatically. A local read may be stale; quorum reads may return unavailable when a fresh barrier cannot be applied. A `NOT_LEADER` response includes a known leader ID when available. Request correlation is per connection and carries no durable deduplication guarantee.
+
+## Clustered SQL
+
+Use a durable client ID and the next sequence number for each batch. Keep an uncertain request's identity and payload unchanged if you retry it.
+
+```python
+with connect_cluster(endpoints) as cluster:
+    primary = next(endpoint for endpoint in endpoints if cluster.status(endpoint).role == "leader")
+    cluster.execute_batch(primary, "inventory-demo", 1, [
+        ("CREATE TABLE inventory (id BIGINT PRIMARY KEY, item VARCHAR(80), quantity INTEGER)", ()),
+        ("INSERT INTO inventory VALUES (?, ?, ?)", (1, "keyboard", 12)),
+    ])
+    result = cluster.read_sql(primary, "SELECT * FROM inventory WHERE quantity >= ?", (10,))
+    print(result.columns, result.rows, result.replica.index)
+```
+
+The SDK opens a separate request for each read or batch. Quorum is the default for SQL reads. The operation limits and failure semantics are documented in [Clustered SQL](../../docs/DISTRIBUTED_SQL.md).

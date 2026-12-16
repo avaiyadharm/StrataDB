@@ -1,6 +1,7 @@
 #include "stratadb/raft/database_machine.hpp"
 #include "stratadb/raft/file_storage.hpp"
 #include "stratadb/raft/rpc.hpp"
+#include "stratadb/relational/sql.hpp"
 #include "stratadb/storage/disk_manager.hpp"
 
 #include <algorithm>
@@ -179,6 +180,44 @@ void recovery() {
     }
 }
 
+void batch_recovery() {
+    using stratadb::relational::compile_replicated_sql;
+    const std::vector<Row> statements{
+        compile_replicated_sql("CREATE TABLE ledger (id BIGINT PRIMARY KEY, balance BIGINT NOT NULL)"),
+        compile_replicated_sql("INSERT INTO ledger VALUES (1, 90)"),
+        compile_replicated_sql("INSERT INTO ledger VALUES (2, 110)"),
+    };
+    const Entry batch{1, EntryKind::command, encode_sql_batch("crash-client", 1, statements)};
+    for (const auto point : {"before_wal_publish", "after_wal_publish", "before_data_page", "after_commit"}) {
+        Fixture fixture;
+        const auto path = fixture.dir / "replica.sdb";
+        { DatabaseMachine initialize(path); }
+        const auto child = ::fork();
+        if (child < 0) throw std::runtime_error("fork failed");
+        if (child == 0) {
+            try {
+                DatabaseMachine machine(path, std::make_shared<CrashIo>(point));
+                machine.apply(1, batch);
+                if (std::string_view(point) == "after_commit") ::_exit(89);
+            } catch (...) { ::_exit(91); }
+            ::_exit(90);
+        }
+        int status = 0;
+        pid_t result;
+        do { result = ::waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+        require(result == child && WIFEXITED(status) && WEXITSTATUS(status) == 89);
+        DatabaseMachine reopened(path);
+        const bool published = std::string_view(point) != "before_wal_publish";
+        require(reopened.applied() == (published ? 1u : 0u));
+        require(reopened.apply(1, batch) == (published ? ApplyResult::already_applied : ApplyResult::applied));
+        require(reopened.apply(2, batch) == ApplyResult::applied);
+        const auto rows = reopened.inspect_sql("SELECT * FROM ledger ORDER BY id").rows;
+        require(rows == std::vector<Row>{{std::int64_t{1}, std::int64_t{90}}, {std::int64_t{2}, std::int64_t{110}}});
+        require(reopened.applied() == 2);
+        reopened.validate();
+    }
+}
+
 void benchmark() {
     using Clock = std::chrono::steady_clock;
     constexpr int repetitions = 100;
@@ -223,6 +262,7 @@ int main(int argc, char** argv) {
         const std::string_view test = argc == 2 ? argv[1] : "";
         if (test == "convergence") convergence();
         else if (test == "recovery") recovery();
+        else if (test == "batch_recovery") batch_recovery();
         else if (test == "benchmark") benchmark();
         else return 1;
         return 0;

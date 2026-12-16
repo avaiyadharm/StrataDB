@@ -188,6 +188,9 @@ Bytes table_entry(const TableInfo& info) {
 namespace {
 constexpr std::int32_t statistics_kind = 4;
 constexpr std::int32_t replica_progress_kind = 5;
+constexpr std::int32_t replica_receipt_kind = 6;
+constexpr std::int32_t replica_identity_kind = 7;
+constexpr std::size_t replica_client_limit = 128;
 constexpr std::size_t sample_limit = 128;
 }
 
@@ -217,6 +220,8 @@ struct Database::Impl {
         catalog = std::make_unique<HeapFile>(pool, catalog_owner);
         next_id = catalog_owner + 1;
         replica_progress.reset();
+        replica_receipts.clear();
+        replica_identity.reset();
         std::vector<std::pair<RecordId, Row>> pending;
         std::vector<std::pair<RecordId, Row>> pending_statistics;
         std::set<std::uint32_t> ids;
@@ -224,6 +229,29 @@ struct Database::Impl {
             catalog->for_each([&](HeapRecord record) {
                 auto fields = decode_record(record.payload);
                 const auto kind = std::get<std::int32_t>(fields.at(0));
+                if (kind == replica_identity_kind) {
+                    if (fields.size() != 3 || replica_identity) throw CorruptionError("Invalid replica database identity");
+                    auto uuid = std::get<std::string>(fields[1]);
+                    const auto node = unsigned_field(fields[2]);
+                    if (uuid.size() != 36 || !node) throw CorruptionError("Invalid replica database identity");
+                    replica_identity = {std::move(uuid), node};
+                    return true;
+                }
+                if (kind == replica_receipt_kind) {
+                    if (fields.size() != 6 || replica_receipts.size() >= replica_client_limit) {
+                        throw CorruptionError("Invalid replica receipt record");
+                    }
+                    auto client = std::get<std::string>(fields[1]);
+                    const auto sequence = std::get<std::int64_t>(fields[2]);
+                    const auto index = std::get<std::int64_t>(fields[3]);
+                    if (client.empty() || client.size() > 64 || sequence <= 0 || index <= 0 ||
+                        !replica_receipts.emplace(std::move(client), std::pair{record.id, ReplicaReceipt{
+                            sequence, static_cast<std::uint64_t>(index), std::get<std::string>(fields[4]),
+                            std::get<bool>(fields[5])}}).second) {
+                        throw CorruptionError("Invalid or duplicate replica receipt");
+                    }
+                    return true;
+                }
                 if (kind == replica_progress_kind) {
                     if (fields.size() != 2 || replica_progress) throw CorruptionError("Invalid replica catalog marker");
                     const auto index = std::get<std::int64_t>(fields[1]);
@@ -262,6 +290,11 @@ struct Database::Impl {
                 }
                 return true;
             });
+            for (const auto& [_, stored] : replica_receipts) {
+                if (!replica_progress || stored.second.index > replica_progress->second) {
+                    throw CorruptionError("Replica receipt extends beyond durable application");
+                }
+            }
             std::set<PageId> anchors;
             for (const auto& [record, fields] : pending) {
                 auto& table = by_id(unsigned_field(fields[3]));
@@ -580,6 +613,8 @@ struct Database::Impl {
     std::shared_ptr<buffer::BufferPool> pool;
     std::unique_ptr<HeapFile> catalog;
     std::optional<std::pair<RecordId, std::uint64_t>> replica_progress;
+    std::optional<std::pair<std::string, std::uint32_t>> replica_identity;
+    std::map<std::string, std::pair<RecordId, ReplicaReceipt>, std::less<>> replica_receipts;
     std::map<std::string, Table, std::less<>> tables;
     CatalogMutex mutex;
     SessionScheduler scheduler;
@@ -657,6 +692,57 @@ std::uint64_t Database::replica_applied_index() const {
     std::shared_lock lock(impl_->mutex);
     impl_->require_open(identity());
     return impl_->replica_progress ? impl_->replica_progress->second : 0;
+}
+
+void Database::bind_replica_identity(std::string_view uuid, std::uint32_t node) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open(identity());
+    if (impl_->replica_identity) {
+        const auto& [bound_uuid, bound_node] = *impl_->replica_identity;
+        if (uuid != bound_uuid || node != bound_node) throw std::runtime_error("Replica database UUID or node differs");
+        return;
+    }
+    if (uuid.empty()) return;
+    if (impl_->replica_progress || !impl_->tables.empty()) {
+        throw std::runtime_error("Refusing to identify an existing legacy replica database");
+    }
+    impl_->mutate(identity(), [&] {
+        impl_->catalog->insert(encode_record(Row{replica_identity_kind, std::string(uuid),
+                                                static_cast<std::int64_t>(node)}));
+        impl_->replica_identity = {std::string(uuid), node};
+    });
+}
+
+std::optional<Database::ReplicaReceipt> Database::replica_receipt(std::string_view client) const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    const auto found = impl_->replica_receipts.find(client);
+    if (found == impl_->replica_receipts.end()) return {};
+    return found->second.second;
+}
+
+bool Database::replica_receipts_full() const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    return impl_->replica_receipts.size() >= replica_client_limit;
+}
+
+void Database::put_replica_receipt(std::string client, ReplicaReceipt receipt) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open(identity());
+    if (!impl_->owner || !std::in_range<std::int64_t>(receipt.index)) {
+        throw std::logic_error("Recording a replica receipt requires a transaction");
+    }
+    const auto bytes = encode_record(Row{replica_receipt_kind, client, receipt.sequence,
+        static_cast<std::int64_t>(receipt.index), receipt.command, receipt.accepted});
+    const auto found = impl_->replica_receipts.find(client);
+    if (found != impl_->replica_receipts.end()) {
+        if (!impl_->catalog->update(found->second.first, bytes)) throw CorruptionError("Missing replica receipt");
+        found->second.second = std::move(receipt);
+    } else {
+        if (impl_->replica_receipts.size() >= replica_client_limit) throw std::logic_error("Replica receipt limit exceeded");
+        impl_->replica_receipts.emplace(std::move(client), std::pair{impl_->catalog->insert(bytes), std::move(receipt)});
+    }
 }
 
 void Database::advance_replica_index(std::uint64_t index) {

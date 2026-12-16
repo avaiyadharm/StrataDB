@@ -4,9 +4,9 @@ import math
 import socket
 import struct
 from dataclasses import dataclass
-from typing import Iterable, Literal
+from typing import Iterable, Literal, Sequence
 
-from .standalone import ProtocolError, _Decoder, _string
+from .standalone import ProtocolError, _Decoder, _string, _value
 
 Endpoint = tuple[str, int]
 Consistency = Literal["local", "quorum"]
@@ -14,7 +14,16 @@ _HEADER = struct.Struct("!4sIII")
 _MAGIC = b"SRDB"
 _VERSION = 1
 _CODES = ("OK", "COMMITTED", "NO_CHANGE", "NOT_LEADER", "UNKNOWN", "REJECTED",
-          "RESOURCE_EXHAUSTED", "UNAVAILABLE")
+          "RESOURCE_EXHAUSTED", "UNAVAILABLE", "IDENTITY_CONFLICT", "STALE_REQUEST", "SEQUENCE_GAP")
+
+SqlValue = bool | int | float | str | None
+SqlStatement = tuple[str, Sequence[SqlValue]]
+
+
+def _parameters(parameters: Sequence[SqlValue]) -> bytes:
+    if len(parameters) > 64:
+        raise ValueError("Too many clustered SQL parameters")
+    return struct.pack("!I", len(parameters)) + b"".join(_value(value) for value in parameters)
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,15 @@ class ReadResult:
 class MutationResult:
     replica: ReplicaInfo  # index is the committed mutation's index
     outcome: Literal["COMMITTED", "NO_CHANGE"]
+
+
+@dataclass(frozen=True)
+class SqlReadResult:
+    replica: ReplicaInfo
+    consistency: Consistency
+    truncated: bool
+    columns: tuple[str, ...]
+    rows: tuple[tuple[SqlValue, ...], ...]
 
 
 class ClusterError(Exception):
@@ -190,6 +208,43 @@ class ClusterConnection:
         payload = bytes((4, kind)) + _string(table) + struct.pack("!q", key) + _string(value)
         outcome, info, _ = self._request(endpoint, payload, mutation=True)
         return MutationResult(info, outcome)
+
+    def execute_batch(self, endpoint: Endpoint, client_id: str, sequence: int,
+                      statements: Sequence[SqlStatement]) -> MutationResult:
+        """Submit one atomic write batch. Retry an unknown result only with the same identity and batch."""
+        if type(sequence) is not int or not 1 <= sequence < 2**63:
+            raise ValueError("Sequence must be a positive signed BIGINT")
+        if not 1 <= len(statements) <= 8:
+            raise ValueError("Batch must contain 1–8 statements")
+        payload = bytearray(b"\x05" + _string(client_id) + struct.pack("!qB", sequence, len(statements)))
+        for sql, parameters in statements:
+            payload.extend(_string(sql))
+            payload.extend(_parameters(parameters))
+            if len(payload) > 2048:
+                raise ValueError("Replica client request exceeds its size limit")
+        outcome, info, _ = self._request(endpoint, payload, mutation=True)
+        return MutationResult(info, outcome)
+
+    def read_sql(self, endpoint: Endpoint, sql: str, parameters: Sequence[SqlValue] = (),
+                 *, consistency: Consistency = "quorum") -> SqlReadResult:
+        if consistency not in ("local", "quorum"):
+            raise ValueError("Choose local or quorum read consistency")
+        payload = bytes((6 if consistency == "local" else 7,)) + _string(sql) + _parameters(parameters)
+        _, info, data = self._request(endpoint, payload)
+        mode, truncated = data.number("B"), data.number("B")
+        if mode != (consistency == "quorum") or truncated > 1:
+            raise ProtocolError("Invalid replica SQL read metadata")
+        columns = tuple(data.string() for _ in range(data.count()))
+        count = data.number("I")
+        if count > 64:
+            raise ProtocolError("Too many replica SQL rows")
+        rows = []
+        for _ in range(count):
+            if data.count() != len(columns):
+                raise ProtocolError("Invalid replica SQL row shape")
+            rows.append(tuple(data.value() for _ in columns))
+        data.finish()
+        return SqlReadResult(info, consistency, bool(truncated), columns, tuple(rows))
 
 
 def connect_cluster(endpoints: Iterable[Endpoint], timeout: float = 5.0) -> ClusterConnection:

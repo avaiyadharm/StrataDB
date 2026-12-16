@@ -138,18 +138,27 @@ async function cluster() {
     if ([...choices.options].some(option => option.value === selected)) choices.value = selected;
   } catch (error) { signal(target, error.message, true); }
 }
+byId("replica-source").addEventListener("change", event => {
+  const sql = event.target.value === "sql";
+  byId("replica-table-field").hidden = sql;
+  byId("replica-table").disabled = sql;
+  byId("replica-sql-field").hidden = !sql;
+  byId("replica-sql").disabled = !sql;
+  byId("replica-sql").required = sql;
+});
 byId("replica-form").addEventListener("submit", async event => {
   event.preventDefault();
   const target = byId("replica-rows");
   signal(target, "Reading replica…");
-  const params = new URLSearchParams({
-    port: byId("replica-port").value, table: byId("replica-table").value, consistency: byId("consistency").value
-  });
+  const port = Number(byId("replica-port").value);
+  const consistency = byId("consistency").value;
   try {
-    const data = await api(`/api/replica/rows?${params}`);
+    const data = byId("replica-source").value === "sql"
+      ? await api("/api/replica/sql", {port, consistency, sql: byId("replica-sql").value})
+      : await api(`/api/replica/rows?${new URLSearchParams({port, consistency, table: byId("replica-table").value})}`);
     const mode = data.consistency === "quorum" ? "Quorum confirmed" : "Local · may be stale";
-    target.replaceChildren(element("p", `${mode} · node ${data.replica.node_id} · term ${data.replica.term} · applied ${data.replica.index}${data.truncated ? " · first 64 rows" : ""}`),
-      table(["id", "value"], data.rows));
+    target.replaceChildren(element("p", `${mode} · node ${data.replica.node_id} · term ${data.replica.term} · applied ${data.replica.index}${data.truncated ? " · preview truncated" : ""}`),
+      table(data.columns ?? ["id", "value"], data.rows));
   } catch (error) { signal(target, error.message, true); }
 });
 

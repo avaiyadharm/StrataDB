@@ -10,9 +10,10 @@
 
 namespace stratadb::replica {
 
-enum class Operation : std::uint8_t { status = 1, local_rows = 2, quorum_rows = 3, mutate = 4 };
+enum class Operation : std::uint8_t { status = 1, local_rows = 2, quorum_rows = 3, mutate = 4,
+                                     sql_batch = 5, local_sql = 6, quorum_sql = 7 };
 enum class Status : std::uint8_t { ok, committed, no_change, not_leader, unknown, rejected,
-                                   resource_exhausted, unavailable };
+                                   resource_exhausted, unavailable, identity_conflict, stale_request, sequence_gap };
 
 class Endpoint {
 public:

@@ -29,6 +29,7 @@ using storage::encoding::read;
 using storage::encoding::write;
 constexpr std::uint64_t magic = 0x3154464152445453ULL;
 constexpr std::uint32_t format_version = 1;
+constexpr std::uint32_t identified_format_version = 2;
 constexpr std::size_t file_limit = 64 * 1024 * 1024;
 constexpr std::size_t header_size = 44;
 constexpr std::size_t footer_size = 8;
@@ -70,12 +71,14 @@ std::uint64_t fingerprint(std::span<const std::byte> bytes) {
     return result;
 }
 
-Bytes encode(const Membership& membership, const PersistentState& state) {
+Bytes encode(const Membership& membership, const PersistentState& state, std::string_view cluster_uuid) {
     validate_membership(membership);
     validate_state(membership, state);
     Bytes bytes;
     append(bytes, magic);
-    append(bytes, format_version);
+    append(bytes, cluster_uuid.empty() ? format_version : identified_format_version);
+    const auto identity = std::as_bytes(std::span(cluster_uuid));
+    bytes.insert(bytes.end(), identity.begin(), identity.end());
     append(bytes, membership.self);
     auto voters = membership.voters;
     std::ranges::sort(voters);
@@ -114,14 +117,28 @@ private:
     std::span<const std::byte> bytes_;
 };
 
-PersistentState decode(const Membership& membership, std::span<const std::byte> bytes) {
+PersistentState decode(const Membership& membership, std::span<const std::byte> bytes,
+                       std::string_view cluster_uuid) {
     if (bytes.size() < header_size + footer_size ||
         read<std::uint64_t>(bytes, bytes.size() - footer_size) != fingerprint(bytes.first(bytes.size() - footer_size))) {
         throw std::runtime_error("Invalid Raft state checksum");
     }
     Reader in(bytes.first(bytes.size() - footer_size));
-    if (in.number<std::uint64_t>() != magic || in.number<std::uint32_t>() != format_version) {
+    if (in.number<std::uint64_t>() != magic) {
         throw std::runtime_error("Unsupported Raft storage format");
+    }
+    const auto version = in.number<std::uint32_t>();
+    if (version != format_version && version != identified_format_version) {
+        throw std::runtime_error("Unsupported Raft storage format");
+    }
+    if ((version == format_version) != cluster_uuid.empty()) {
+        throw std::runtime_error("Raft cluster identity mode differs from the state file");
+    }
+    if (version == identified_format_version) {
+        const auto stored = in.take(cluster_uuid_size);
+        if (!std::ranges::equal(stored, std::as_bytes(std::span(cluster_uuid)))) {
+            throw std::runtime_error("Raft cluster UUID differs from the state file");
+        }
     }
     Membership stored{in.number<NodeId>(), {in.number<NodeId>(), in.number<NodeId>(), in.number<NodeId>()}};
     auto expected = membership;
@@ -149,7 +166,22 @@ PersistentState decode(const Membership& membership, std::span<const std::byte> 
 
 }  // namespace
 
-FileStorage::FileStorage(std::filesystem::path file) : file_(std::filesystem::absolute(file)) {
+void validate_cluster_uuid(std::string_view uuid) {
+    if (uuid.size() != cluster_uuid_size || uuid == "00000000-0000-0000-0000-000000000000") {
+        throw std::invalid_argument("Expected a nonzero, lowercase cluster UUID");
+    }
+    for (std::size_t i = 0; i < uuid.size(); ++i) {
+        const char c = uuid[i];
+        const bool separator = i == 8 || i == 13 || i == 18 || i == 23;
+        if (separator ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            throw std::invalid_argument("Expected a nonzero, lowercase cluster UUID");
+        }
+    }
+}
+
+FileStorage::FileStorage(std::filesystem::path file, std::string cluster_uuid)
+    : file_(std::filesystem::absolute(file)), cluster_uuid_(std::move(cluster_uuid)) {
+    if (!cluster_uuid_.empty()) validate_cluster_uuid(cluster_uuid_);
     file_ = std::filesystem::canonical(file_.parent_path()) / file_.filename();
     auto lock_path = file_;
     lock_path += ".lock";
@@ -185,11 +217,11 @@ PersistentState FileStorage::load(const Membership& membership) {
         if (n == 0) throw std::runtime_error("Incomplete published Raft state");
         done += static_cast<std::size_t>(n);
     }
-    return decode(membership, bytes);
+    return decode(membership, bytes, cluster_uuid_);
 }
 
 void FileStorage::save(const Membership& membership, const PersistentState& state) {
-    const auto bytes = encode(membership, state);
+    const auto bytes = encode(membership, state, cluster_uuid_);
     Descriptor directory(::open(file_.parent_path().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
     if (directory.fd < 0) fail("open Raft state directory");
     auto pattern = file_.string() + ".pending.XXXXXX";

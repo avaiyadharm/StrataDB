@@ -25,6 +25,6 @@ target_include_directories(stratadb_raft PUBLIC include)
 target_compile_features(stratadb_raft PUBLIC cxx_std_20)
 stratadb_compiler_options(stratadb_raft)
 
-add_library(stratadb_replication STATIC src/raft_database_machine.cpp)
+add_library(stratadb_replication STATIC src/raft_database_machine.cpp src/raft_snapshot.cpp)
 target_link_libraries(stratadb_replication PUBLIC stratadb_raft stratadb_storage)
 stratadb_compiler_options(stratadb_replication)

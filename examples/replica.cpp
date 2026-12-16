@@ -35,6 +35,11 @@
 
 namespace {
 using namespace stratadb::raft;
+
+void print_snapshot(const SnapshotInfo& info) {
+    std::cout << "SNAPSHOT " << info.cluster_uuid << ' ' << info.node << ' ' << info.index
+              << ' ' << info.term << ' ' << info.database_bytes << std::endl;
+}
 namespace net = stratadb::net;
 using stratadb::replica::Endpoint;
 using stratadb::replica::Operation;
@@ -410,6 +415,13 @@ private:
         if (verb == "quit") { running_ = false; return; }
         std::string name;
         args >> name;
+        if (verb == "snapshot") {
+            try {
+                if (!name.empty()) throw std::invalid_argument("Snapshot takes no arguments");
+                print_snapshot(machine_.create_snapshot(node_, state_file_.parent_path()));
+            } catch (const std::exception& error) { std::cout << "ERROR " << error.what() << std::endl; }
+            return;
+        }
         if (verb == "rows") {
             try {
                 const auto rows = machine_.inspect_rows(name, 128);
@@ -482,6 +494,11 @@ private:
 
 int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string_view(argv[1]) == "--inspect-snapshot") {
+            if (argc != 5) throw std::invalid_argument("usage: stratadb_replica --inspect-snapshot FILE UUID NODE");
+            print_snapshot(read_snapshot(argv[2], argv[3], number(argv[4], 3)).info);
+            return 0;
+        }
         if (argc < 6 || argc > 9) {
             throw std::invalid_argument("usage: stratadb_replica NODE DIRECTORY PORT1 PORT2 PORT3 [CLIENT_PORT] [--cluster-id UUID]");
         }

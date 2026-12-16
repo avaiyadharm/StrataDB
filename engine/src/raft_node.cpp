@@ -76,6 +76,13 @@ Progress Node::progress(NodeId peer) const { return peers_[position(peer)]; }
 Index Node::last() const { return state_.log.size(); }
 Term Node::at(Index index) const { return index == 0 ? 0 : state_.log.at(index - 1).term; }
 
+Term Node::applied_term(Index index) const {
+    if (!index || index > applied_ || failed_) {
+        throw std::logic_error("Snapshot index must be committed and applied in the current Raft process");
+    }
+    return at(index);
+}
+
 void Node::save(PersistentState state) {
     try { storage_.save(membership_, state); }
     catch (...) { failed_ = true; throw; }

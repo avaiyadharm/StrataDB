@@ -3,6 +3,7 @@
 #include "stratadb/storage/record.hpp"
 #include "stratadb/relational/plan.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -108,6 +109,7 @@ private:
     struct Impl;
     friend class Session;
     friend class stratadb::raft::DatabaseMachine;
+    std::vector<std::byte> replica_image(std::size_t byte_limit) const;
     std::uint64_t replica_applied_index() const;
     void bind_replica_identity(std::string_view uuid, std::uint32_t node);
     void advance_replica_index(std::uint64_t index);

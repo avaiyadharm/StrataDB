@@ -117,6 +117,16 @@ def main(executable):
                 read = client.read_sql(endpoint, "SELECT * FROM inventory WHERE quantity > ? ORDER BY id", (5,))
                 assert read.columns == ("id", "name", "quantity") and read.rows == expected
                 assert read.consistency == "quorum" and read.replica.index > committed.replica.index
+                operator = active[primary]
+                operator.send("snapshot")
+                record = operator.get().split()
+                assert record[:3] == ["SNAPSHOT", CLUSTER, str(primary)]
+                assert int(record[3]) == read.replica.index and int(record[5]) % 4096 == 0
+                snapshot = operator.directory / f"snapshot-{record[3]}.raftsnap"
+                checked = subprocess.run(
+                    [executable, "--inspect-snapshot", str(snapshot), CLUSTER, str(primary)],
+                    capture_output=True, text=True, timeout=6, check=True)
+                assert checked.stdout.split() == record
                 check_studio(endpoint, client_ports)
                 rejects("REJECTED", lambda: client.read_sql(endpoint, "DROP TABLE inventory"))
                 rejects("REJECTED", lambda: client.execute_batch(

@@ -62,3 +62,5 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 Use the [local Studio walkthrough](docs/STUDIO.md) to browse real SQL results, inspect execution plans and catalog data, and check configured replica nodes. The [Python SDK](sdk/python/README.md) supports both standalone connections and the separate [replica client protocol](docs/REPLICA_CLIENT_PROTOCOL.md).
 
 [Clustered SQL and durable batches](docs/DISTRIBUTED_SQL.md) · [Persistent cluster identity](docs/CLUSTER_IDENTITY.md)
+
+[Create and verify a local Raft snapshot](docs/RAFT_SNAPSHOTS.md)

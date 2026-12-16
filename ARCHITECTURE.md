@@ -26,11 +26,12 @@ See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational desi
 | Storage engine | POSIX disk I/O, page format, slotted pages, record codec, heap and CI | CRUD across page boundaries, exact record IDs across reopen, and rejection of corrupted files |
 | Buffer pool and indexing | Shared page cache, RAII guards, LRU and CLOCK, persistent integer B+ Tree | Reopen index and compare randomized operations with a reference container |
 | SQL execution | Catalog, SQL parser, planner, execution and EXPLAIN | Execute supported SQL against the custom heap and validate results |
-| Transactions and recovery | Serialized transactions, physical redo and synchronous checkpoints. Concurrent locking and deadlock handling are planned. | Process crash tests and documented isolation guarantees |
-| Server and clients | Loopback TCP, remote CLI, typed Python SDK, streaming and telemetry. Authentication and gateway are planned. | End-to-end client workflows and frame validation |
-| Replication | Fixed three-node Raft and transactional logical mutations over loopback. Clustered SQL, snapshots and multi-host operation are deferred. | Seeded partition tests, three-process failover and database recovery |
-| Studio | Studio and live engine visualizations | Browser workflows backed by the engine |
-| Performance and packaging | Profiling, reproducible benchmarks, packaging and portfolio release | Reproducible results, release documentation and demonstration |
+| Transactions and recovery | Serialized writes, physical redo and synchronous checkpoints. Dedicated redo and recovery event inspection is open. | Process crash tests and documented isolation guarantees |
+| Server and clients | Loopback TCP, remote CLI, typed Python SDK, streaming and runtime counters. Authentication and transport security are open. | End-to-end client workflows and frame validation |
+| Replication | Fixed three-node Raft, atomic clustered SQL within the supported subset, persistent retry receipts and cluster identity, and local snapshot export. Peer installation, snapshot-based recovery, log compaction, and multi-host operation are open. | Seeded partition tests, three-process failover, database recovery and snapshot corruption tests |
+| Native inspection | SQL catalog, structured plans, runtime counters and replica roles, positions and leader progress. B+ Tree topology, physical pages, buffer frames, and session and transaction detail are open. | Engine-backed metadata and process integration tests |
+| Studio | Local read-only SQL, catalog, structured plan output, and live replica views. Interactive graphical plans and automated browser coverage are open. | Studio HTTP integration and startup tests |
+| Performance and packaging | Storage, query and replication benchmarks and a local walkthrough. Docker deployment and the final performance report and demonstration are open. | Reproducible commands, measured results and deployment smoke tests |
 
 See [shared page ownership and index invariants](docs/BUFFER_AND_INDEX.md) and [measured storage workloads](docs/BENCHMARKS.md).
 

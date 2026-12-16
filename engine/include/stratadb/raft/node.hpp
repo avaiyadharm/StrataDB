@@ -86,6 +86,8 @@ public:
     std::optional<NodeId> leader() const noexcept { return leader_; }
     Index committed() const noexcept { return committed_; }
     Index applied() const noexcept { return applied_; }
+    NodeId id() const noexcept { return membership_.self; }
+    Term applied_term(Index index) const;
     const std::vector<Entry>& log() const noexcept { return state_.log; }
     Progress progress(NodeId peer) const;
 private:

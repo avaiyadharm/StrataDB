@@ -25,6 +25,7 @@ Each command starts its own process and waits for operator input. Use a distinct
 | `update items 1 new value` | Propose updating the value at that key |
 | `delete items 1` | Propose deleting the row |
 | `rows items` | Inspect up to 128 local rows with hex-encoded values |
+| `snapshot` | Export the committed database of an identified replica at its applied index. See [local Raft snapshots](RAFT_SNAPSHOTS.md). |
 | `quit` | Close the operator loop. The data files remain. |
 
 `status` and `metrics` report observations from the local node. A peer's match index is a replication observation, not a health or quorum-availability guarantee. The operator allows one pending proposal per node. Use `STATUS` or `PENDING` without interpreting them as write success. `COMMITTED` includes either `applied` or `no_change`.

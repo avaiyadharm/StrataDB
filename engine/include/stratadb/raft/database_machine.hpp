@@ -1,6 +1,7 @@
 #pragma once
 
 #include "stratadb/raft/node.hpp"
+#include "stratadb/raft/snapshot.hpp"
 #include "stratadb/relational/database.hpp"
 
 #include <cstddef>
@@ -45,11 +46,14 @@ public:
     std::vector<relational::Row> inspect_rows(std::string_view table, std::size_t limit = max_log_entries) const;
     std::vector<relational::IndexInfo> inspect_indexes(std::string_view table) const;
     QueryPreview inspect_sql(std::string_view sql, std::span<const relational::Value> parameters = {});
+    SnapshotInfo create_snapshot(const Node& node, const std::filesystem::path& directory) const;
     void validate() const;
 private:
     ApplyResult apply_batch(Index index, const relational::Row& fields, const std::string& payload);
     ApplyResult mutate(const Mutation& command);
     relational::Database database_;
+    std::string cluster_uuid_;
+    NodeId node_;
 };
 
 }  // namespace stratadb::raft

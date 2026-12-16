@@ -694,6 +694,13 @@ std::uint64_t Database::replica_applied_index() const {
     return impl_->replica_progress ? impl_->replica_progress->second : 0;
 }
 
+std::vector<std::byte> Database::replica_image(std::size_t byte_limit) const {
+    std::shared_lock lock(impl_->mutex);
+    impl_->require_open(identity());
+    if (impl_->owner) throw std::logic_error("Snapshot requires no active transaction");
+    return impl_->pool->committed_image(byte_limit);
+}
+
 void Database::bind_replica_identity(std::string_view uuid, std::uint32_t node) {
     std::lock_guard lock(impl_->mutex);
     impl_->require_open(identity());

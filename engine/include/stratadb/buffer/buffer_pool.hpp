@@ -105,6 +105,7 @@ public:
     void flush(storage::PageId id);
     void flush_all();
     void sync();
+    std::vector<std::byte> committed_image(std::size_t byte_limit) const;
     void begin();
     void commit();
     void rollback();

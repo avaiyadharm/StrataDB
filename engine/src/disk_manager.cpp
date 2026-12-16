@@ -37,6 +37,21 @@ int DiskIo::sync(int fd) { return ::fsync(fd); }
 
 void DiskIo::transaction_event(std::string_view) {}
 
+std::vector<std::byte> DiskManager::committed_image(std::size_t byte_limit) const {
+    if (poisoned_ || active_ || format_ != FileFormat::transactional) {
+        throw std::logic_error("Snapshot requires a healthy transactional database with no active write");
+    }
+    if (page_count_ > byte_limit / page_size) throw std::length_error("Database exceeds snapshot limit");
+    std::vector<std::byte> bytes;
+    bytes.reserve(static_cast<std::size_t>(page_count_) * page_size);
+    for (std::uint64_t index = 0; index < page_count_; ++index) {
+        const auto page = read_image(static_cast<PageId>(index));
+        Page::decode(page, static_cast<PageId>(index));
+        bytes.insert(bytes.end(), page.begin(), page.end());
+    }
+    return bytes;
+}
+
 DiskManager::DiskManager(const std::filesystem::path& path, std::shared_ptr<DiskIo> io, FileFormat format)
     : io_(io ? std::move(io) : std::make_shared<DiskIo>()), format_(format) {
     if (format_ != FileFormat::storage && format_ != FileFormat::relational &&

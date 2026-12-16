@@ -8,12 +8,14 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <ratio>
@@ -25,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -218,6 +221,112 @@ void batch_recovery() {
     }
 }
 
+void snapshot() {
+    constexpr std::string_view uuid = "bd545505-b52a-4136-a152-8816e743ca36";
+    using stratadb::relational::compile_replicated_sql;
+    Fixture fixture;
+    const auto database = fixture.dir / "replica.sdb";
+    const auto published = fixture.dir / "snapshot-1.raftsnap";
+    const auto next = fixture.dir / "snapshot-2.raftsnap";
+    FileStorage store(fixture.dir / "state.raft", std::string(uuid));
+    DatabaseMachine machine(database, {}, uuid, 1);
+    Node node({1, voters}, store, 0, 17);
+    const auto check_failure = [](const auto& operation) {
+        try { operation(); }
+        catch (const std::exception&) { return; }
+        require(false);
+    };
+    check_failure([&] { machine.create_snapshot(node, fixture.dir); });
+    const std::vector<Row> statements{
+        compile_replicated_sql("CREATE TABLE ledger (id BIGINT PRIMARY KEY, balance BIGINT NOT NULL)"),
+        compile_replicated_sql("INSERT INTO ledger VALUES (1, 90)"),
+    };
+    const Entry batch{1, EntryKind::command, encode_sql_batch("snapshot-client", 1, statements)};
+    node.receive({2, 1, 1, Append{0, 0, 1, {batch}}}, 1);
+    check_failure([&] { machine.create_snapshot(node, fixture.dir); });
+    const auto apply = [&](Index index, const Entry& entry) { machine.apply(index, entry); };
+    node.apply(apply);
+    const Entry uncommitted{2, EntryKind::command, encode_mutation({MutationKind::create_table, "later", 0, {}})};
+    node.receive({2, 1, 2, Append{1, 1, 1, {uncommitted}}}, 2);
+
+    const auto info = machine.create_snapshot(node, fixture.dir);
+    const auto image = read_snapshot(published, uuid, 1);
+    require(info == image.info && info.index == 1 && info.term == 1);
+    require(node.term() == 2 && node.log().size() == 2);
+    check_failure([&] { machine.create_snapshot(node, fixture.dir); });
+    check_failure([&] { read_snapshot(published, uuid, 2); });
+    check_failure([&] { read_snapshot(published, "013efbb7-09d2-4921-b182-e32adb49cf18", 1); });
+
+    node.receive({2, 1, 2, Append{2, 2, 2, {}}}, 3);
+    node.apply(apply);
+    Node restarted({1, voters}, store, 0, 21);
+    check_failure([&] { machine.create_snapshot(restarted, fixture.dir); });
+
+    const auto child = ::fork();
+    require(child >= 0);
+    if (child == 0) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        const struct rlimit limit{128, 128};
+        if (::setrlimit(RLIMIT_FSIZE, &limit) != 0) ::_exit(92);
+        try { machine.create_snapshot(node, fixture.dir); }
+        catch (const std::system_error& error) { ::_exit(error.code().value() == EFBIG ? 89 : 93); }
+        ::_exit(90);
+    }
+    int status = 0;
+    pid_t waited;
+    do { waited = ::waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 89);
+    require(!std::filesystem::exists(next) && read_snapshot(published, uuid, 1).database == image.database);
+    for (const auto& file : std::filesystem::directory_iterator(fixture.dir)) {
+        require(!file.path().filename().string().starts_with(".snapshot.pending."));
+    }
+    const auto interrupted = ::fork();
+    require(interrupted >= 0);
+    if (interrupted == 0) {
+        std::signal(SIGXFSZ, SIG_DFL);
+        const struct rlimit limit{128, 128};
+        if (::setrlimit(RLIMIT_FSIZE, &limit) != 0) ::_exit(92);
+        machine.create_snapshot(node, fixture.dir);
+        ::_exit(90);
+    }
+    do { waited = ::waitpid(interrupted, &status, 0); } while (waited < 0 && errno == EINTR);
+    require(waited == interrupted && WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ);
+    require(!std::filesystem::exists(next) && read_snapshot(published, uuid, 1).database == image.database);
+    require(machine.create_snapshot(node, fixture.dir).term == 2);
+
+    const auto damaged = fixture.dir / "damaged.raftsnap";
+    std::filesystem::copy_file(published, damaged);
+    {
+        std::fstream stream(damaged, std::ios::in | std::ios::out | std::ios::binary);
+        stream.seekg(100);
+        const auto byte = stream.get();
+        require(byte != std::char_traits<char>::eof());
+        stream.seekp(100);
+        stream.put(static_cast<char>(byte ^ 1));
+        require(stream.good());
+    }
+    check_failure([&] { read_snapshot(damaged, uuid, 1); });
+    std::filesystem::resize_file(damaged, std::filesystem::file_size(damaged) - 1);
+    check_failure([&] { read_snapshot(damaged, uuid, 1); });
+
+    const auto scratch = fixture.dir / "scratch.sdb";
+    {
+        std::ofstream stream(scratch, std::ios::binary);
+        stream.write(reinterpret_cast<const char*>(image.database.data()),
+                     static_cast<std::streamsize>(image.database.size()));
+        stream.close();
+        require(stream.good());
+    }
+    DatabaseMachine reopened(scratch, {}, uuid, 1);
+    require(reopened.applied() == 1);
+    require(reopened.inspect_sql("SELECT * FROM ledger").rows ==
+            std::vector<Row>{{std::int64_t{1}, std::int64_t{90}}});
+    require(!reopened.inspect_indexes("ledger").empty());
+    require(reopened.apply(2, batch) == ApplyResult::applied);
+    require(reopened.inspect_sql("SELECT * FROM ledger").rows.size() == 1);
+    reopened.validate();
+}
+
 void benchmark() {
     using Clock = std::chrono::steady_clock;
     constexpr int repetitions = 100;
@@ -255,6 +364,51 @@ void benchmark() {
         cluster.replica(id).machine.validate();
     }
 }
+
+void snapshot_benchmark() {
+    using Clock = std::chrono::steady_clock;
+    constexpr std::string_view uuid = "bd545505-b52a-4136-a152-8816e743ca36";
+    constexpr int rows = 1024;
+    constexpr std::size_t repetitions = 20;
+    Fixture fixture;
+    FileStorage store(fixture.dir / "state.raft", std::string(uuid));
+    DatabaseMachine machine(fixture.dir / "replica.sdb", {}, uuid, 1);
+    Node node({1, voters}, store, 0, 17);
+    Index last = 0;
+    const auto append = [&](const Entry& entry) {
+        node.receive({2, 1, 1, Append{last, last ? 1u : 0u, last + 1, {entry}}}, last + 1);
+        ++last;
+        node.apply([&](Index index, const Entry& committed) { machine.apply(index, committed); });
+    };
+    append({1, EntryKind::command, encode_mutation({MutationKind::create_table, "items", 0, {}})});
+    const std::string value(1024, 'x');
+    for (int i = 0; i < rows; ++i) {
+        append({1, EntryKind::command, encode_mutation({MutationKind::insert, "items", i, value})});
+    }
+    std::array<double, repetitions> capture{};
+    std::array<double, repetitions> verify{};
+    std::uint64_t database_bytes = 0;
+    for (std::size_t i = 0; i < repetitions; ++i) {
+        append({1, EntryKind::barrier, {}});
+        const auto start = Clock::now();
+        const auto info = machine.create_snapshot(node, fixture.dir);
+        const auto published = Clock::now();
+        const auto file = fixture.dir / ("snapshot-" + std::to_string(info.index) + ".raftsnap");
+        require(read_snapshot(file, uuid, 1).info == info);
+        const auto checked = Clock::now();
+        capture[i] = std::chrono::duration<double, std::micro>(published - start).count();
+        verify[i] = std::chrono::duration<double, std::micro>(checked - published).count();
+        database_bytes = info.database_bytes;
+        std::filesystem::remove(file);
+    }
+    require(machine.inspect_rows("items").size() == rows);
+    std::ranges::sort(capture);
+    std::ranges::sort(verify);
+    std::cout << "rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us\n"
+              << rows << ',' << database_bytes << ',' << repetitions << ','
+              << (capture[9] + capture[10]) / 2 << ',' << capture[18] << ','
+              << (verify[9] + verify[10]) / 2 << ',' << verify[18] << '\n';
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -263,6 +417,8 @@ int main(int argc, char** argv) {
         if (test == "convergence") convergence();
         else if (test == "recovery") recovery();
         else if (test == "batch_recovery") batch_recovery();
+        else if (test == "snapshot") snapshot();
+        else if (test == "snapshot_benchmark") snapshot_benchmark();
         else if (test == "benchmark") benchmark();
         else return 1;
         return 0;

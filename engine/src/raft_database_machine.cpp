@@ -99,7 +99,7 @@ std::string encode_sql_batch(std::string_view client, std::int64_t sequence, std
 
 DatabaseMachine::DatabaseMachine(const std::filesystem::path& path, std::shared_ptr<storage::DiskIo> io,
                                  std::string_view cluster_uuid, NodeId node)
-    : database_(path, 64, std::move(io)) {
+    : database_(path, 64, std::move(io)), cluster_uuid_(cluster_uuid), node_(node) {
     if (!cluster_uuid.empty()) {
         validate_cluster_uuid(cluster_uuid);
         if (!node) throw std::invalid_argument("Replica database node must be nonzero");

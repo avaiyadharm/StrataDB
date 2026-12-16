@@ -295,6 +295,11 @@ void BufferPool::sync() {
     state_->disk.sync();
 }
 
+std::vector<std::byte> BufferPool::committed_image(std::size_t byte_limit) const {
+    std::lock_guard lock(state_->mutex);
+    return state_->disk.committed_image(byte_limit);
+}
+
 void BufferPool::begin() {
     std::lock_guard lock(state_->mutex);
     state_->disk.begin();

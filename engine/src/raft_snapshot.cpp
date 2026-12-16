@@ -1,0 +1,184 @@
+#include "stratadb/raft/database_machine.hpp"
+#include "stratadb/raft/file_storage.hpp"
+#include "stratadb/raft/snapshot.hpp"
+#include "stratadb/storage/page.hpp"
+
+#include "encoding.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <span>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace stratadb::raft {
+namespace {
+
+using storage::encoding::read;
+using storage::encoding::write;
+
+constexpr std::uint64_t magic = 0x3150414e53445453ULL;  // STDSNAP1
+constexpr std::uint32_t version = 1;
+constexpr std::size_t database_limit = 64 * 1024 * 1024;
+constexpr std::size_t uuid_offset = sizeof(magic) + sizeof(version);
+constexpr std::size_t node_offset = uuid_offset + cluster_uuid_size;
+constexpr std::size_t index_offset = node_offset + sizeof(NodeId);
+constexpr std::size_t term_offset = index_offset + sizeof(Index);
+constexpr std::size_t size_offset = term_offset + sizeof(Term);
+using Header = std::array<std::byte, size_offset + sizeof(std::uint64_t)>;
+using Footer = std::array<std::byte, sizeof(std::uint64_t)>;
+
+[[noreturn]] void fail(const char* operation) {
+    throw std::system_error(errno, std::generic_category(), operation);
+}
+
+struct Descriptor {
+    explicit Descriptor(int value) : fd(value) {}
+    ~Descriptor() { if (fd >= 0) ::close(fd); }
+    Descriptor(const Descriptor&) = delete;
+    Descriptor& operator=(const Descriptor&) = delete;
+    int fd;
+};
+
+struct Pending {
+    std::string path;
+    ~Pending() { if (!path.empty()) ::unlink(path.c_str()); }
+};
+
+void sync(int fd) {
+    while (::fsync(fd) != 0) {
+        if (errno != EINTR) fail("synchronize snapshot");
+    }
+}
+
+void write_all(int fd, std::span<const std::byte> bytes) {
+    while (!bytes.empty()) {
+        const auto count = ::write(fd, bytes.data(), bytes.size());
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            fail("write snapshot");
+        }
+        if (!count) throw std::runtime_error("No progress writing snapshot");
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+}
+
+void read_all(int fd, std::span<std::byte> bytes) {
+    while (!bytes.empty()) {
+        const auto count = ::read(fd, bytes.data(), bytes.size());
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            fail("read snapshot");
+        }
+        if (!count) throw std::runtime_error("Truncated snapshot");
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+}
+
+std::uint64_t fingerprint(const Header& header, std::span<const std::byte> database) {
+    std::uint64_t result = 14695981039346656037ULL;
+    for (const auto bytes : {std::span<const std::byte>(header), database}) {
+        for (const auto byte : bytes) {
+            result ^= std::to_integer<std::uint8_t>(byte);
+            result *= 1099511628211ULL;
+        }
+    }
+    return result;
+}
+
+void publish(const std::filesystem::path& directory, const SnapshotInfo& info,
+             std::span<const std::byte> database) {
+    Header header{};
+    write(header, 0, magic);
+    write(header, sizeof(magic), version);
+    std::ranges::copy(std::as_bytes(std::span(info.cluster_uuid)), header.begin() + uuid_offset);
+    write(header, node_offset, info.node);
+    write(header, index_offset, info.index);
+    write(header, term_offset, info.term);
+    write(header, size_offset, info.database_bytes);
+    Footer footer{};
+    write(footer, 0, fingerprint(header, database));
+
+    Descriptor parent(::open(directory.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+    if (parent.fd < 0) fail("open snapshot directory");
+    auto pattern = (directory / ".snapshot.pending.XXXXXX").string();
+    Descriptor file(::mkstemp(pattern.data()));
+    if (file.fd < 0) fail("create pending snapshot");
+    Pending pending{std::move(pattern)};
+    if (::fcntl(file.fd, F_SETFD, FD_CLOEXEC) != 0) fail("configure pending snapshot");
+    write_all(file.fd, header);
+    write_all(file.fd, database);
+    write_all(file.fd, footer);
+    sync(file.fd);
+    const auto name = "snapshot-" + std::to_string(info.index) + ".raftsnap";
+    if (::linkat(AT_FDCWD, pending.path.c_str(), parent.fd, name.c_str(), 0) != 0) {
+        fail("publish immutable snapshot");
+    }
+    if (::unlink(pending.path.c_str()) != 0) fail("remove pending snapshot name");
+    pending.path.clear();
+    sync(parent.fd);
+}
+
+}  // namespace
+
+SnapshotInfo DatabaseMachine::create_snapshot(const Node& node, const std::filesystem::path& directory) const {
+    if (cluster_uuid_.empty() || node.id() != node_) {
+        throw std::invalid_argument("Snapshot requires a matching identified replica");
+    }
+    const auto index = applied();
+    if (index != node.applied()) throw std::logic_error("Snapshot requires matching database and Raft apply positions");
+    const auto term = node.applied_term(index);
+    const auto database = database_.replica_image(database_limit);
+    SnapshotInfo info{cluster_uuid_, node_, index, term, database.size()};
+    publish(directory, info, database);
+    return info;
+}
+
+SnapshotImage read_snapshot(const std::filesystem::path& file, std::string_view cluster_uuid, NodeId node) {
+    validate_cluster_uuid(cluster_uuid);
+    Descriptor fd(::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    if (fd.fd < 0) fail("open snapshot");
+    struct stat status {};
+    if (::fstat(fd.fd, &status) != 0) fail("stat snapshot");
+    if (!S_ISREG(status.st_mode) ||
+        status.st_size < static_cast<off_t>(sizeof(Header) + storage::page_size + sizeof(Footer)) ||
+        status.st_size > static_cast<off_t>(sizeof(Header) + database_limit + sizeof(Footer))) {
+        throw std::runtime_error("Invalid snapshot file length or type");
+    }
+    Header header{};
+    read_all(fd.fd, header);
+    if (read<std::uint64_t>(header, 0) != magic || read<std::uint32_t>(header, sizeof(magic)) != version) {
+        throw std::runtime_error("Unknown snapshot format");
+    }
+    const std::string_view stored_uuid(reinterpret_cast<const char*>(header.data() + uuid_offset), cluster_uuid_size);
+    const auto stored_node = read<NodeId>(header, node_offset);
+    if (!node || stored_node != node || stored_uuid != cluster_uuid) {
+        throw std::runtime_error("Snapshot UUID or source node differs");
+    }
+    const auto index = read<Index>(header, index_offset);
+    const auto term = read<Term>(header, term_offset);
+    const auto bytes = read<std::uint64_t>(header, size_offset);
+    if (!index || !term || bytes % storage::page_size != 0 ||
+        bytes != static_cast<std::uint64_t>(status.st_size) - sizeof(Header) - sizeof(Footer)) {
+        throw std::runtime_error("Invalid snapshot index, term, or database length");
+    }
+    SnapshotImage image{{std::string(stored_uuid), node, index, term, bytes},
+                        std::vector<std::byte>(static_cast<std::size_t>(bytes))};
+    read_all(fd.fd, image.database);
+    Footer footer{};
+    read_all(fd.fd, footer);
+    if (read<std::uint64_t>(footer, 0) != fingerprint(header, image.database)) {
+        throw std::runtime_error("Invalid snapshot checksum");
+    }
+    return image;
+}
+
+}  // namespace stratadb::raft

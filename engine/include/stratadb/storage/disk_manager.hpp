@@ -40,6 +40,7 @@ public:
     void write(const Page& page);
     void deallocate(PageId id);
     void sync() const;
+    std::vector<std::byte> committed_image(std::size_t byte_limit) const;
     void begin();
     void commit();
     void rollback();

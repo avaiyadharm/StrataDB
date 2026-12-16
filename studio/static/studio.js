@@ -48,7 +48,7 @@ queryForm.addEventListener("submit", async event => {
   try {
     const data = await api("/api/query", {sql: sql.value, mode: event.submitter.value});
     if (data.plan) {
-      target.replaceChildren(element("pre", JSON.stringify(data.plan, null, 2)));
+      target.replaceChildren(executionPlan(data.plan));
       status.textContent = "Execution plan";
     } else {
       target.replaceChildren(table(data.columns, data.rows));
@@ -176,3 +176,50 @@ byId("cluster-refresh").addEventListener("click", cluster);
 api("/api/telemetry").then(() => {
   byId("connection").textContent = "SQL server connected";
 }).catch(() => { byId("connection").textContent = "SQL server unavailable"; });
+
+function executionPlan(plan) {
+  const panel = element("section", undefined, "execution-plan");
+  const metrics = element("dl", undefined, "plan-metrics");
+  const addMetric = (label, value) => {
+    if (value == null) return;
+    const group = element("div");
+    group.append(element("dt", label), element("dd", String(value)));
+    metrics.append(group);
+  };
+  addMetric("Estimated access rows", plan.estimated_access_rows);
+  addMetric("Estimated cost", plan.estimated_cost?.toFixed(2));
+  addMetric("Rows scanned", plan.actual?.scanned);
+  addMetric("Rows emitted", plan.actual?.emitted);
+  addMetric("Elapsed (µs)", plan.actual?.elapsed_microseconds);
+  addMetric("Peak bytes", plan.actual?.memory_bytes);
+  const flow = element("ol", undefined, "operator-flow");
+  flow.setAttribute("aria-label", "Execution order");
+  const detail = element("div", undefined, "operator-details");
+  detail.setAttribute("aria-live", "polite");
+  plan.steps.forEach((step, index) => {
+    const item = element("li");
+    const button = element("button");
+    button.append(element("strong", step.operation.replaceAll("_", " ")));
+    if (step.relation) button.append(element("code", step.relation));
+    if (step.output_rows != null) button.append(element("span", step.output_rows + " rows out"));
+    button.addEventListener("click", () => {
+      flow.querySelectorAll("button").forEach(other => {
+        other.setAttribute("aria-pressed", String(other === button));
+      });
+      const properties = [["Operation", step.operation], ["Relation", step.relation],
+        ["Input rows", step.input_rows], ["Output rows", step.output_rows]];
+      if (index === 0) {
+        properties.push(["Index", plan.index], ["Estimated table rows", plan.estimated_table_rows]);
+        if (plan.range) properties.push(["Range", plan.range.column + " · " + plan.range.low + " … " + plan.range.high]);
+      }
+      detail.replaceChildren(table(["Property", "Value"], properties.filter(([, v]) => v != null && v !== "")));
+    });
+    item.append(button);
+    flow.append(item);
+  });
+  flow.querySelector("button")?.click();
+  const raw = element("details");
+  raw.append(element("summary", "Plan JSON"), element("pre", JSON.stringify(plan, null, 2)));
+  panel.append(metrics, flow, detail, raw);
+  return panel;
+}

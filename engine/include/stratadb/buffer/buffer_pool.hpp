@@ -9,12 +9,30 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <vector>
 
 namespace stratadb::storage { class HeapFile; }
 
 namespace stratadb::buffer {
 
 enum class ReplacementPolicy { lru, clock };
+
+struct FrameInfo {
+    std::size_t frame;
+    std::optional<storage::PageId> page;
+    storage::PageType type;
+    std::size_t pins;
+    bool dirty;
+    bool referenced;
+};
+
+struct PageInfo {
+    storage::PageId id;
+    storage::PageType type;
+    storage::HeapOwner owner = 0;
+    std::size_t free_bytes = 0;
+    std::vector<storage::SlotState> slots{};
+};
 
 struct BufferStats {
     std::uint64_t hits = 0;
@@ -112,6 +130,8 @@ public:
     std::uint64_t page_count() const;
     storage::PageType page_type(storage::PageId id) const;
     BufferStats stats() const;
+    std::vector<FrameInfo> inspect_frames(std::size_t first = 0, std::size_t limit = 128) const;
+    PageInfo inspect_page(storage::PageId id);
 
     // A logical owner is exclusive for the lifetime of its lease.
     std::shared_ptr<const void> claim_heap(storage::HeapOwner owner = 0);

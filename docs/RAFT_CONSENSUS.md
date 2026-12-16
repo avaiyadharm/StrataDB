@@ -36,7 +36,7 @@ State images with a boundary use format 3 and require the persistent cluster UUI
 
 A compacted follower can return a forward probe hint when the requested prefix has been discarded. The leader gains match credit only after a successful AppendEntries. If the leader lacks the log entries needed by a follower, the core reports the snapshot that would be required and omits that follower's unavailable probes. Other peers continue receiving ordinary probes.
 
-The native replica operator supports [local snapshot export](RAFT_SNAPSHOTS.md). Live peer transfer, receiver installation, and operator-enabled compaction remain pending. The replica runner still retains full log history and rejects a compacted state image at startup because its installation and recovery owner is unavailable.
+The identified replica runner supports [live compaction and peer installation](RAFT_SNAPSHOTS.md#live-compaction-and-recovery). After installation the state image uses format 4 to include the 17-byte generation directory name after the boundary checksum.
 
 The regression tests exercise absolute indexes beyond the retained-entry limit, voting on a fully compacted log, suffix application, forward probes, a rejected compaction write, and restart using a real snapshot and durable state image. On macOS, all 47 CTest cases passed in Debug, Release, and combined AddressSanitizer and UndefinedBehaviorSanitizer builds. The existing 46 tests also passed in clean builds of the starting commit in those configurations. The local builds used the dependency-free runner.
 

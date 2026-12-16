@@ -315,6 +315,9 @@ void buffers() {
             writer.insert(Bytes(10, std::byte{4}));
             auto second = pool.allocate();
             const auto second_id = second.page().id();
+            const auto frames = pool.inspect_frames();
+            require(frames.size() == 2 && frames[0].page == first && frames[0].dirty);
+            require(frames[0].pins == 1 && frames[1].pins == 1 && frames[1].page == second_id);
             require_error<std::runtime_error>([&] { pool.allocate(); });
             require_error<std::logic_error>([&] { pool.deallocate(first); });
             require_error<std::logic_error>([&] { pool.sync(); });
@@ -328,6 +331,8 @@ void buffers() {
             require(moved.page().record(0).front() == std::byte{4});
             require_error<std::logic_error>([&] { reader.page(); });
             moved = {};
+            const auto page = pool.inspect_page(first);
+            require(page.type == PageType::heap && page.slots == std::vector<SlotState>{SlotState::live});
             pool.deallocate(second_id);
             require_error<std::out_of_range>([&] { pool.pin(second_id); });
             require(!pool.read_if_allocated(second_id));
@@ -479,6 +484,17 @@ void index_persistence() {
         require(tree->erase(100, {10000, 0}));
         tree->validate(exists);
         other->validate(exists);
+        const auto nodes = tree->topology();
+        require(!nodes.front().leaf && nodes.front().children.front() == nodes.at(1).id);
+        std::size_t entries = 0;
+        PageId sibling = 0;
+        for (const auto& node : nodes) {
+            if (!node.leaf) continue;
+            if (entries) require(sibling == node.id);
+            entries += node.keys.size();
+            sibling = node.next;
+        }
+        require(entries == 38 && sibling == 0 && tree->topology(1).size() == 1);
         heap.sync();
     }
     const auto child = ::fork();

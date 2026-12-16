@@ -5,6 +5,10 @@
 #include "replica_endpoint.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include "../engine/src/encoding.hpp"
 #include <array>
 #include <bit>
 #include <cerrno>
@@ -97,9 +101,11 @@ public:
             std::uint16_t client_port, std::string cluster_uuid)
         : id_(id), peers_(ports), cluster_uuid_(std::move(cluster_uuid)),
           state_file_(root / "state.raft"), store_(state_file_, cluster_uuid_),
-          node_(initialize_membership(root), store_, now(), std::random_device{}(), {200, 400, 35, 1}),
-          machine_(root / "replica.sdb", {}, cluster_uuid_, id_), endpoint_(client_port) {
-        if (machine_.applied() > node_.last_index() || std::ranges::any_of(node_.log(), [this](const Entry& entry) {
+          directory_(root),
+          node_(initialize_membership(root), store_, now(), std::random_device{}(), {200, 400, 35, 1},
+                [this](const SnapshotBoundary& b) { machine_->verify_snapshot_boundary(b, directory_); }),
+          endpoint_(client_port) {
+        if (machine_->applied() > node_.last_index() || std::ranges::any_of(node_.log(), [this](const Entry& entry) {
                 return entry.payload.size() > command_limit - cluster_uuid_.size();
             })) throw std::runtime_error("Replica database or log does not match this transport configuration");
         if (::fcntl(socket_.fd, F_SETFL, O_NONBLOCK) != 0 || ::fcntl(socket_.fd, F_SETFD, FD_CLOEXEC) != 0) {
@@ -122,6 +128,7 @@ public:
             if (descriptors[0].revents & POLLIN) receive();
             const auto previous_term = node_.term();
             send(node_.tick(now()));
+            pump_snapshots();
             if (node_.term() > previous_term && node_.role() == Role::candidate) ++elections_;
             if (pending_ && (node_.term() != pending_->term || node_.role() != Role::leader ||
                              (pending_->ticket && now() >= pending_->deadline))) {
@@ -132,7 +139,7 @@ public:
                 pending_.reset();
             }
             node_.apply([&](Index index, const Entry& entry) {
-                const auto result = machine_.apply(index, entry);
+                const auto result = machine_->apply(index, entry);
                 if (pending_ && pending_->index == index) {
                     if (!pending_->ticket) {
                         std::cout << "COMMITTED " << index << ' '
@@ -165,6 +172,13 @@ private:
             }
             store_.save(membership, {});
         }
+        const auto state = store_.load(membership);
+        if (!state.generation.empty()) directory_ /= state.generation;
+        const auto database = directory_ / "replica.sdb";
+        if (state.snapshot && !std::filesystem::is_regular_file(std::filesystem::symlink_status(database))) {
+            throw std::runtime_error("Missing active snapshot database");
+        }
+        machine_ = std::make_unique<DatabaseMachine>(database, nullptr, cluster_uuid_, id_);
         return membership;
     }
 
@@ -208,7 +222,7 @@ private:
     }
 
     void status(Endpoint::Ticket ticket) {
-        auto out = response(Status::ok, machine_.applied());
+        auto out = response(Status::ok, machine_->applied());
         out.u8(static_cast<std::uint8_t>(node_.role()));
         out.u64(node_.last_index());
         out.u64(node_.committed());
@@ -228,8 +242,8 @@ private:
     void rows(Endpoint::Ticket ticket, const std::string& table, bool quorum) {
         constexpr std::size_t limit = 64;
         try {
-            const auto found = machine_.inspect_rows(table, limit + 1);
-            auto out = response(Status::ok, machine_.applied());
+            const auto found = machine_->inspect_rows(table, limit + 1);
+            auto out = response(Status::ok, machine_->applied());
             out.u8(quorum ? 1 : 0);
             out.u8(found.size() > limit ? 1 : 0);
             out.u32(static_cast<std::uint32_t>(std::min(found.size(), limit)));
@@ -242,8 +256,8 @@ private:
 
     void sql_rows(Endpoint::Ticket ticket, const std::string& sql, const stratadb::relational::Row& params, bool quorum) {
         try {
-            const auto found = machine_.inspect_sql(sql, params);
-            auto out = response(Status::ok, machine_.applied());
+            const auto found = machine_->inspect_sql(sql, params);
+            auto out = response(Status::ok, machine_->applied());
             out.u8(quorum ? 1 : 0);
             out.u8(found.truncated ? 1 : 0);
             out.columns(found.columns);
@@ -331,6 +345,181 @@ private:
                            op == Operation::quorum_sql, std::move(parameters)};
     }
 
+    static constexpr std::uint32_t transfer_magic = 0x31504e53; // SNP1
+    static constexpr std::size_t header = 61;
+    static constexpr std::size_t chunk = 3500;
+    static constexpr std::uint64_t envelope = 84;
+
+    struct Transfer {
+        NodeId peer;
+        Term term;
+        SnapshotBoundary boundary;
+        std::uint64_t offset = 0;
+        Millis deadline = 0;
+        std::uint64_t total() const { return boundary.database_bytes + envelope; }
+    };
+    struct Incoming {
+        explicit Incoming(Transfer request, const std::filesystem::path& root)
+            : transfer(request), path((root / ".receive-XXXXXX").string()) {
+            fd = ::mkstemp(path.data());
+            if (fd < 0) fail("stage snapshot transfer");
+        }
+        ~Incoming() { ::close(fd); ::unlink(path.c_str()); }
+        Incoming(const Incoming&) = delete;
+        Incoming& operator=(const Incoming&) = delete;
+        Transfer transfer;
+        std::string path;
+        int fd;
+    };
+    std::unique_ptr<Incoming> incoming_;
+    std::array<std::optional<Transfer>, 3> outgoing_{};
+    std::uint64_t installed_ = 0;
+
+    std::filesystem::path archive(Index index) const {
+        return directory_ / ("snapshot-" + std::to_string(index) + ".raftsnap");
+    }
+
+    void transmit(const Transfer& t, bool acknowledgment) {
+        using stratadb::storage::encoding::write;
+        std::array<std::byte, datagram_limit> packet{};
+        std::ranges::copy(std::as_bytes(std::span(cluster_uuid_)), packet.begin());
+        auto body = std::span(packet).subspan(cluster_uuid_.size());
+        write(body, 0, transfer_magic);
+        write(body, 4, id_);
+        write(body, 8, t.peer);
+        write(body, 12, t.term);
+        write(body, 20, t.boundary.index);
+        write(body, 28, t.boundary.term);
+        write(body, 36, t.boundary.database_bytes);
+        write(body, 44, t.boundary.checksum);
+        write(body, 52, t.offset);
+        body[60] = static_cast<std::byte>(acknowledgment);
+        std::size_t size = cluster_uuid_.size() + header;
+        if (!acknowledgment) {
+            const auto count = std::min<std::uint64_t>(chunk, t.total() - t.offset);
+            std::ifstream input(archive(t.boundary.index), std::ios::binary);
+            input.seekg(static_cast<std::streamoff>(t.offset));
+            if (!input.read(reinterpret_cast<char*>(body.data() + header), static_cast<std::streamsize>(count))) {
+                throw std::runtime_error("Cannot read active snapshot");
+            }
+            size += count;
+        }
+        const auto peer = address(peers_.at(t.peer - 1));
+        if (::sendto(socket_.fd, packet.data(), size, 0,
+                     reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) < 0) ++dropped_;
+    }
+
+    void pump_snapshots() {
+        const auto time = now();
+        if (incoming_ && (incoming_->transfer.deadline <= time || incoming_->transfer.term != node_.term() ||
+                          node_.leader() != incoming_->transfer.peer)) incoming_.reset();
+        for (auto peer : voters) {
+            auto& tx = outgoing_[peer - 1];
+            const auto required = node_.snapshot_required(peer);
+            if (!required) {
+                tx.reset();
+                continue;
+            }
+            if (!tx || tx->term != node_.term() || tx->boundary != *required) {
+                tx = Transfer{peer, node_.term(), *required};
+            }
+            if (time >= tx->deadline) {
+                transmit(*tx, false);
+                tx->deadline = time + 60;
+            }
+        }
+    }
+
+    static void installation_checkpoint([[maybe_unused]] std::string_view name) {
+#ifdef STRATADB_INSTALL_TESTS
+        const auto* stop = std::getenv("STRATADB_TEST_INSTALL_CRASH");
+        if (stop && name == stop) ::_exit(89);
+#endif
+    }
+
+    void snapshot_packet(std::span<const std::byte> body, std::uint16_t port) {
+        using stratadb::storage::encoding::read;
+        if (body.size() < header) return;
+        const auto peer = read<NodeId>(body, 4);
+        if (!peer || peer > 3 || peer == id_ || read<NodeId>(body, 8) != id_ ||
+            port != htons(peers_[peer - 1])) return;
+        const auto term = read<Term>(body, 12);
+        const SnapshotBoundary b{read<Index>(body, 20), read<Term>(body, 28),
+                                 read<std::uint64_t>(body, 36), read<std::uint64_t>(body, 44)};
+        const auto offset = read<std::uint64_t>(body, 52);
+        Transfer request{peer, term, b};
+        if (!b.index || b.index > max_log_index || !b.term || b.term > term || !b.database_bytes ||
+            b.database_bytes > 64 * 1024 * 1024 || b.database_bytes % 4096 || offset > request.total()) return;
+        if (body[60] == std::byte{1}) {
+            auto& tx = outgoing_[peer - 1];
+            if (body.size() != header || !tx || tx->term != term || tx->boundary != b ||
+                term != node_.term() || node_.snapshot_required(peer) != b) return;
+            if (offset && offset != std::min(tx->offset + chunk, tx->total())) return;
+            if (offset == tx->total()) {
+                node_.probe_installed(peer, term, b);
+                tx.reset();
+            } else {
+                tx->offset = offset;
+                tx->deadline = 0;
+            }
+            return;
+        }
+        const auto payload = body.subspan(header);
+        if (body[60] != std::byte{0} || offset % chunk || payload.empty() ||
+            payload.size() != std::min<std::uint64_t>(chunk, request.total() - offset)) return;
+        if (term < node_.term()) {
+            send({Message{id_, peer, node_.term(), AppendReply{0, 0, 1, false}}});
+            return;
+        }
+        if (!node_.snapshot_contact(peer, term, now())) return;
+        if (node_.committed() && node_.committed() == node_.applied() &&
+            b.index > node_.committed() && b.term < node_.applied_term(node_.committed())) return;
+        if (b.index <= std::max(node_.committed(), machine_->applied())) {
+            // Lost final acknowledgment or a follower already ahead. Probe the log to prove the match.
+            request.offset = request.total();
+            transmit(request, true);
+            return;
+        }
+        if (!incoming_ || incoming_->transfer.peer != peer || incoming_->transfer.term != term ||
+            incoming_->transfer.boundary != b) {
+            if (offset) { transmit(request, true); return; }
+            incoming_ = std::make_unique<Incoming>(request, state_file_.parent_path());
+        }
+        auto& rx = incoming_->transfer;
+        rx.deadline = now() + 2000;
+        if (offset == rx.offset) {
+            auto remaining = payload;
+            while (!remaining.empty()) {
+                const auto count = ::write(incoming_->fd, remaining.data(), remaining.size());
+                if (count < 0 && errno == EINTR) continue;
+                if (count <= 0) { incoming_.reset(); return; }
+                remaining = remaining.subspan(static_cast<std::size_t>(count));
+            }
+            rx.offset += payload.size();
+        }
+        if (rx.offset != rx.total()) { transmit(rx, true); return; }
+        std::filesystem::path generation;
+        try {
+            generation = DatabaseMachine::stage_snapshot(incoming_->path, state_file_.parent_path(),
+                                                         cluster_uuid_, {id_, voters}, peer, b);
+        } catch (const std::exception& error) {
+            std::cerr << "Rejected snapshot " << error.what() << std::endl;
+            incoming_.reset();
+            transmit(request, true);
+            return;
+        }
+        auto candidate = std::make_unique<DatabaseMachine>(generation / "replica.sdb", nullptr, cluster_uuid_, id_);
+        const auto local = candidate->publish_rebound(generation, b.term);
+        installation_checkpoint("before_publish");
+        node_.install(peer, term, local, generation.filename().string());
+        installation_checkpoint("after_publish");
+        machine_.swap(candidate);
+        directory_.swap(generation);
+        ++installed_;
+        transmit(rx, true);
+        incoming_.reset();
+    }
+
     void send(const std::vector<Message>& messages) {
         for (const auto& message : messages) {
             if (const auto* append = std::get_if<Append>(&message.rpc); append && append->entries.empty()) ++heartbeats_;
@@ -361,6 +550,11 @@ private:
             const auto uuid = std::as_bytes(std::span(cluster_uuid_));
             if (packet.size() < uuid.size() || !std::ranges::equal(packet.first(uuid.size()), uuid)) {
                 ++dropped_;
+                continue;
+            }
+            const auto body = packet.subspan(uuid.size());
+            if (!uuid.empty() && body.size() >= 4 && stratadb::storage::encoding::read<std::uint32_t>(body, 0) == transfer_magic) {
+                snapshot_packet(body, source.sin_port);
                 continue;
             }
             std::optional<Message> message;
@@ -396,7 +590,7 @@ private:
         if (verb == "status") {
             std::cout << "STATUS " << id_ << ' ' << role_name(node_.role()) << ' ' << node_.term() << ' '
                       << node_.leader().value_or(0) << ' ' << node_.last_index() << ' ' << node_.committed()
-                      << ' ' << machine_.applied() << ' ' << dropped_ << std::endl;
+                      << ' ' << machine_->applied() << ' ' << dropped_ << std::endl;
             return;
         }
         if (verb == "metrics") {
@@ -415,16 +609,34 @@ private:
         if (verb == "quit") { running_ = false; return; }
         std::string name;
         args >> name;
-        if (verb == "snapshot") {
+        if (verb == "boundary") {
+            std::cout << "BOUNDARY " << (node_.snapshot() ? node_.snapshot()->index : 0)
+                      << ' ' << node_.log().size() << ' ' << installed_ << std::endl;
+            return;
+        }
+        if (verb == "snapshot" || verb == "compact") {
             try {
                 if (!name.empty()) throw std::invalid_argument("Snapshot takes no arguments");
-                print_snapshot(machine_.create_snapshot(node_, state_file_.parent_path()));
+                if (verb == "snapshot") {
+                    print_snapshot(machine_->create_snapshot(node_, directory_));
+                } else {
+                    if (node_.role() != Role::leader || cluster_uuid_.empty() || pending_) {
+                        throw std::logic_error("Compaction requires an idle identified leader");
+                    }
+                    const auto index = machine_->applied();
+                    const auto path = archive(index);
+                    if (!std::filesystem::exists(path)) machine_->create_snapshot(node_, directory_);
+                    const auto image = read_snapshot(path, cluster_uuid_, id_);
+                    if (image.info.index != index) throw std::runtime_error("Snapshot index mismatch");
+                    node_.compact(image.info.boundary());
+                    std::cout << "COMPACTED " << index << std::endl;
+                }
             } catch (const std::exception& error) { std::cout << "ERROR " << error.what() << std::endl; }
             return;
         }
         if (verb == "rows") {
             try {
-                const auto rows = machine_.inspect_rows(name, 128);
+                const auto rows = machine_->inspect_rows(name, 128);
                 std::cout << "LOCAL_ROWS " << rows.size() << '\n';
                 for (const auto& row : rows) {
                     std::cout << std::get<std::int64_t>(row[0]) << '\t';
@@ -478,8 +690,9 @@ private:
     std::string cluster_uuid_;
     std::filesystem::path state_file_;
     FileStorage store_;
+    std::filesystem::path directory_;
+    std::unique_ptr<DatabaseMachine> machine_;
     Node node_;
-    DatabaseMachine machine_;
     Socket socket_;
     Endpoint endpoint_;
     std::optional<Pending> pending_;

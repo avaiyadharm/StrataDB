@@ -46,6 +46,12 @@ public:
     std::vector<relational::Row> inspect_rows(std::string_view table, std::size_t limit = max_log_entries) const;
     std::vector<relational::IndexInfo> inspect_indexes(std::string_view table) const;
     QueryPreview inspect_sql(std::string_view sql, std::span<const relational::Value> parameters = {});
+    // Produces an isolated, durable candidate. The caller owns publication.
+    static std::filesystem::path stage_snapshot(const std::filesystem::path& file,
+                                                const std::filesystem::path& root,
+                                                std::string_view uuid, const Membership& recipient,
+                                                NodeId source, const SnapshotBoundary& expected);
+    SnapshotBoundary publish_rebound(const std::filesystem::path& directory, Term term) const;
     SnapshotInfo create_snapshot(const Node& node, const std::filesystem::path& directory) const;
     void verify_snapshot_boundary(const SnapshotBoundary& boundary, const std::filesystem::path& directory) const;
     void validate() const;

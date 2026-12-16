@@ -358,6 +358,35 @@ std::vector<HeapOwner> BufferPool::heap_owners() const {
 
 FileFormat BufferPool::format() const noexcept { return state_->disk.format(); }
 
+std::vector<FrameInfo> BufferPool::inspect_frames(std::size_t first, std::size_t limit) const {
+    if (limit > 256) throw std::length_error("Frame inspection limit exceeded");
+    std::lock_guard lock(state_->mutex);
+    std::vector<FrameInfo> result;
+    for (auto i = first; i < state_->frames.size() && result.size() < limit; ++i) {
+        const auto& frame = state_->frames[i];
+        result.push_back({i, {}, frame.page ? frame.type : PageType::free, frame.pins,
+                          frame.dirty, frame.page && frame.referenced});
+    }
+    // Read the directory under its mutex without touching a writer's latched page.
+    for (const auto& [page, frame] : state_->resident) {
+        if (frame >= first && frame - first < result.size()) result[frame - first].page = page;
+    }
+    return result;
+}
+
+PageInfo BufferPool::inspect_page(PageId id) {
+    const auto guard = read_if_allocated(id);
+    if (!guard) return {id, PageType::free};
+    const auto& page = guard->page();
+    PageInfo result{id, page.type()};
+    if (result.type == PageType::heap) {
+        result.owner = page.heap_owner();
+        result.free_bytes = page.free_space();
+        for (SlotId slot = 0; slot < page.count(); ++slot) result.slots.push_back(page.state(slot));
+    }
+    return result;
+}
+
 BufferStats BufferPool::stats() const {
     std::lock_guard lock(state_->mutex);
     return state_->stats;

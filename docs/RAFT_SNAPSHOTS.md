@@ -27,7 +27,7 @@ The versioned binary format stores a magic value, version, cluster UUID, source 
 
 Publication writes a private temporary file in the replica directory, syncs it, links it under its final name without replacing an existing file, removes the staging name, and syncs the directory before reporting success. A failed export before publication leaves previously published snapshots available. A crash may leave a staging file whose name starts with `.snapshot.pending.`. A directory sync error leaves publication durability uncertain. Inspect the published file before relying on it.
 
-The current implementation supports databases up to 64 MiB. Capture buffers the database and temporarily pauses the replica event loop while reading and writing the image. Operators manage retention. The consensus core can persist a [verified snapshot boundary](RAFT_CONSENSUS.md#snapshot-boundaries-in-the-consensus-core) and restart at that boundary when its owning database is available. The replica runner retains its full log while peer transfer and installation remain pending.
+The current implementation supports databases up to 64 MiB. Capture buffers the database and temporarily pauses the replica event loop while reading and writing the image. Operators manage retention. The consensus core can persist a [verified snapshot boundary](RAFT_CONSENSUS.md#snapshot-boundaries-in-the-consensus-core) and restart at that boundary when its owning database is available. An identified leader can now compact explicitly and send the archive to lagging members.
 
 ## Regression coverage
 
@@ -43,3 +43,21 @@ Build the test target in Release mode, then run `./build/tests/stratadb_replicat
 | --- | ---: | ---: |
 | Capture, checksum, and durable publication | 9.04 ms | 9.59 ms |
 | Read and verify the saved snapshot | 2.79 ms | 3.06 ms |
+
+## Receiver staging
+
+The native `DatabaseMachine::stage_snapshot` API accepts a completed archive, the expected leader-supplied boundary, a cluster UUID, and the receiver's membership. The caller is responsible for checking the current leader, term and freshness before publication. The API requires a distinct source voter, verifies the envelope against the expected boundary, and creates a private directory under the receiver root. It writes the image to a new database file and opens it through the native storage engine. It checks the archived identity, catalog progress and database structure, then updates the identity record using the staged database's own redo transaction. The receiver reopens and validates the resulting file before synchronizing both directories.
+
+The returned directory is an inactive candidate. Its database now carries the receiver's identity. The source envelope checksum applies to the original archive. A local snapshot for subsequent export must carry the local identity and a newly calculated checksum. A caught staging error triggers best-effort cleanup of that attempt's directory. A process crash can leave an unreferenced generation. Directory presence alone never selects a live database. The runner selects a generation using its durable Raft state.
+
+See the [release checklist](RELEASE_CHECKLIST.md) for the remaining integration and failure tests.
+
+## Live compaction and recovery
+
+Use `compact` on an idle identified leader. The command creates or reuses the immutable archive at the current database position. It persists the boundary and retained suffix before reporting success. Use `boundary` on each node to inspect the included index, retained entry count and process-local install count. The active archive resides beside the active database, which can be inside a generation directory after installation. Back up the whole replica directory with the service stopped. Older binaries cannot read state format 4.
+
+When a follower needs a discarded entry, the leader sends a stop-and-wait stream on its existing loopback peer socket. Each packet starts with the 36-byte cluster UUID and SNP1 magic. Little-endian fields carry sender and recipient (u32), election term, included index and term, database byte length, archive checksum and offset (u64), then a one-byte acknowledgment flag. Data packets carry up to 3500 bytes. The total includes the 84-byte archive overhead. The receiver accepts one incoming stream, writes consecutive bytes only, and acknowledges the next offset. Each peer has at most one outgoing chunk in flight. The sender retries after 60 ms. An inactive receiver expires after two seconds and requests a restart at offset zero. The peer protocol assumes trusted loopback members.
+
+The receiver opens and validates the private generation and creates a new archive with its local identity. The local archive checksum therefore differs from the transfer checksum. The owner serializes installation with database operations. It retains a suffix only if the local boundary term matches. The atomic state-file replacement publishes the new generation name together with its local snapshot boundary and suffix. A crash before publication leaves the previous database selected. A crash after publication selects the new directory with its own redo path. After the durable save the process swaps database owners before acknowledging completion. A repeated transfer at an already covered index prompts an ordinary log probe. Only a successful log acknowledgment advances the peer match index.
+
+Transfer uses bounded datagrams, but final verification, re-export and publication are synchronous. Large images can delay elections and callbacks. The 64 MiB database limit applies to each image. Old archives and generations remain on disk, including possible orphans from crashes. Total retention is manual. Avoid removing files from active replica directories.

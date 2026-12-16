@@ -50,6 +50,7 @@ struct PersistentState {
     std::optional<NodeId> vote;
     std::vector<Entry> log;
     std::optional<SnapshotBoundary> snapshot = {};
+    std::string generation{};
     bool operator==(const PersistentState&) const = default;
 };
 
@@ -105,6 +106,9 @@ public:
     Term applied_term(Index index) const;
     Index last_index() const noexcept;
     const std::optional<SnapshotBoundary>& snapshot() const noexcept { return state_.snapshot; }
+    void probe_installed(NodeId peer, Term term, const SnapshotBoundary& sent);
+    bool snapshot_contact(NodeId leader, Term term, Millis now);
+    void install(NodeId leader, Term term, SnapshotBoundary boundary, std::string generation);
     void compact(const SnapshotBoundary& boundary);
     std::optional<SnapshotBoundary> snapshot_required(NodeId peer) const;
     // Contains only retained entries. Absolute indexes start after the snapshot boundary.

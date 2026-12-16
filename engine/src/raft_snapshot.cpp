@@ -135,6 +135,63 @@ std::uint64_t publish(const std::filesystem::path& directory, const SnapshotInfo
 
 }  // namespace
 
+std::filesystem::path DatabaseMachine::stage_snapshot(const std::filesystem::path& file,
+                                                       const std::filesystem::path& root,
+                                                       std::string_view uuid, const Membership& recipient,
+                                                       NodeId source, const SnapshotBoundary& expected) {
+    validate_membership(recipient);
+    if (recipient.self == source || std::ranges::find(recipient.voters, source) == recipient.voters.end()) {
+        throw std::invalid_argument("Snapshot source must be another voter");
+    }
+    const auto image = read_snapshot(file, uuid, source);
+    if (image.info.boundary() != expected) throw std::runtime_error("Unexpected snapshot boundary");
+
+    Descriptor parent(::open(root.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+    if (parent.fd < 0) fail("open replica directory");
+    auto pattern = (root / "generation-XXXXXX").string();
+    if (!::mkdtemp(pattern.data())) fail("create private snapshot generation");
+    const std::filesystem::path generation(pattern);
+    try {
+        const auto path = generation / "replica.sdb";
+        {
+            Descriptor database(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+            if (database.fd < 0) fail("create staged snapshot database");
+            write_all(database.fd, image.database);
+            sync(database.fd);
+        }
+        {
+            DatabaseMachine staged(path, {}, uuid, source);
+            if (staged.applied() != expected.index) throw std::runtime_error("Snapshot catalog progress differs");
+            staged.validate();
+            staged.database_.rebind_staged_replica(uuid, source, recipient.self);
+            staged.database_.sync();
+        }
+        {
+            DatabaseMachine reopened(path, {}, uuid, recipient.self);
+            if (reopened.applied() != expected.index) throw std::runtime_error("Rebound snapshot progress differs");
+            reopened.validate();
+        }
+        Descriptor directory(::open(generation.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+        if (directory.fd < 0) fail("open snapshot generation");
+        sync(directory.fd);
+        sync(parent.fd);
+        return generation;
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove_all(generation, ignored);
+        throw;
+    }
+}
+
+SnapshotBoundary DatabaseMachine::publish_rebound(const std::filesystem::path& directory, Term term) const {
+    if (!term || !applied() || cluster_uuid_.empty()) throw std::logic_error("Invalid rebound snapshot");
+    const auto database = database_.replica_image(database_limit);
+    SnapshotInfo info{cluster_uuid_, node_, applied(), term, database.size(), 0};
+    info.checksum = publish(directory, info, database);
+    verify_snapshot_boundary(info.boundary(), directory);
+    return info.boundary();
+}
+
 SnapshotInfo DatabaseMachine::create_snapshot(const Node& node, const std::filesystem::path& directory) const {
     if (cluster_uuid_.empty() || node.id() != node_) {
         throw std::invalid_argument("Snapshot requires a matching identified replica");

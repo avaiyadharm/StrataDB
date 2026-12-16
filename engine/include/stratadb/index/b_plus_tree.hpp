@@ -36,6 +36,14 @@ public:
     void validate(const std::function<bool(storage::RecordId)>& record_exists = {}) const;
     void for_each(const std::function<bool(IndexEntry)>& visit) const;
     void for_each_from(std::int64_t key, const std::function<bool(IndexEntry)>& visit) const;
+    struct NodeInfo {
+        storage::PageId id;
+        bool leaf;
+        storage::PageId next;
+        std::vector<IndexEntry> keys;
+        std::vector<storage::PageId> children;
+    };
+    std::vector<NodeInfo> topology(std::size_t limit = 128) const;
     void drop();
     void sync();
 

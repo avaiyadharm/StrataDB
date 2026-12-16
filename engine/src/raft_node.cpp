@@ -36,6 +36,10 @@ void validate_membership(const Membership& membership) {
 }
 
 void validate_state(const Membership& membership, const PersistentState& state) {
+    if (!state.generation.empty() && (!state.snapshot || state.generation.size() != 17 ||
+        !state.generation.starts_with("generation-") ||
+        state.generation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 11)
+            != std::string::npos)) throw std::runtime_error("Invalid database generation");
     const auto base = state.snapshot ? state.snapshot->index : Index{0};
     if (state.snapshot && (!base || base > max_log_index || !state.snapshot->term ||
                            state.snapshot->term > state.term || !state.snapshot->database_bytes)) {
@@ -105,6 +109,42 @@ Term Node::applied_term(Index index) const {
         throw std::logic_error("Snapshot index must be committed and applied in the current Raft process");
     }
     return at(index);
+}
+
+void Node::probe_installed(NodeId peer, Term term, const SnapshotBoundary& sent) {
+    observe_time(now_);
+    if (term != state_.term || snapshot_required(peer) != sent) return;
+    peers_[position(peer)].next = sent.index + 1;
+    heartbeat_at_ = now_;
+}
+
+bool Node::snapshot_contact(NodeId leader, Term term, Millis now) {
+    observe_time(now);
+    if (!term || term < state_.term || leader == id() ||
+        std::ranges::find(membership_.voters, leader) == membership_.voters.end()) return false;
+    if (term == state_.term && (role_ == Role::leader || (leader_ && *leader_ != leader))) return false;
+    follow(term);
+    leader_ = leader;
+    return true;
+}
+
+void Node::install(NodeId leader, Term term, SnapshotBoundary boundary, std::string generation) {
+    observe_time(now_);
+    if (role_ != Role::follower || leader_ != leader || term != state_.term ||
+        boundary.index <= committed_ || boundary.term > term || boundary.term < at(committed_) ||
+        generation.empty()) throw std::logic_error("Unsafe snapshot installation");
+    auto next = state_;
+    if (boundary.index <= last_index() && at(boundary.index) == boundary.term) {
+        const auto count = static_cast<std::ptrdiff_t>(offset_after(boundary.index));
+        next.log.erase(next.log.begin(), next.log.begin() + count);
+    } else {
+        next.log.clear();
+    }
+    next.snapshot = boundary;
+    next.generation = std::move(generation);
+    validate_state(membership_, next);
+    save(std::move(next));
+    committed_ = applied_ = boundary.index;
 }
 
 void Node::compact(const SnapshotBoundary& boundary) {

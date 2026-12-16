@@ -111,6 +111,7 @@ private:
     friend class stratadb::raft::DatabaseMachine;
     std::vector<std::byte> replica_image(std::size_t byte_limit) const;
     std::uint64_t replica_applied_index() const;
+    void rebind_staged_replica(std::string_view uuid, std::uint32_t source, std::uint32_t recipient);
     void bind_replica_identity(std::string_view uuid, std::uint32_t node);
     void advance_replica_index(std::uint64_t index);
     struct ReplicaReceipt {

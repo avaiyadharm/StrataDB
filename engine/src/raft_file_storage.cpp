@@ -31,6 +31,7 @@ constexpr std::uint64_t magic = 0x3154464152445453ULL;
 constexpr std::uint32_t format_version = 1;
 constexpr std::uint32_t identified_format_version = 2;
 constexpr std::uint32_t snapshot_format_version = 3;
+constexpr std::uint32_t generation_version = 4;
 constexpr std::size_t file_limit = 64 * 1024 * 1024;
 constexpr std::size_t header_size = 44;
 constexpr std::size_t footer_size = 8;
@@ -78,7 +79,7 @@ Bytes encode(const Membership& membership, const PersistentState& state, std::st
     if (state.snapshot && cluster_uuid.empty()) throw std::invalid_argument("Raft snapshots require cluster identity");
     Bytes bytes;
     append(bytes, magic);
-    append(bytes, state.snapshot ? snapshot_format_version :
+    append(bytes, !state.generation.empty() ? generation_version : state.snapshot ? snapshot_format_version :
            cluster_uuid.empty() ? format_version : identified_format_version);
     const auto identity = std::as_bytes(std::span(cluster_uuid));
     bytes.insert(bytes.end(), identity.begin(), identity.end());
@@ -93,6 +94,8 @@ Bytes encode(const Membership& membership, const PersistentState& state, std::st
         append(bytes, state.snapshot->term);
         append(bytes, state.snapshot->database_bytes);
         append(bytes, state.snapshot->checksum);
+        const auto name = std::as_bytes(std::span(state.generation));
+        bytes.insert(bytes.end(), name.begin(), name.end());
     }
     append(bytes, static_cast<std::uint32_t>(state.log.size()));
     Index index = state.snapshot ? state.snapshot->index : 0;
@@ -137,7 +140,8 @@ PersistentState decode(const Membership& membership, std::span<const std::byte> 
         throw std::runtime_error("Unsupported Raft storage format");
     }
     const auto version = in.number<std::uint32_t>();
-    if (version != format_version && version != identified_format_version && version != snapshot_format_version) {
+    if (version != format_version && version != identified_format_version && version != snapshot_format_version &&
+        version != generation_version) {
         throw std::runtime_error("Unsupported Raft storage format");
     }
     if ((version == format_version) != cluster_uuid.empty()) {
@@ -156,9 +160,13 @@ PersistentState decode(const Membership& membership, std::span<const std::byte> 
     PersistentState state;
     state.term = in.number<Term>();
     if (const auto vote = in.number<NodeId>()) state.vote = vote;
-    if (version == snapshot_format_version) {
+    if (version >= snapshot_format_version) {
         state.snapshot = SnapshotBoundary{in.number<Index>(), in.number<Term>(),
                                           in.number<std::uint64_t>(), in.number<std::uint64_t>()};
+    }
+    if (version == generation_version) {
+        const auto name = in.take(17);
+        state.generation.assign(reinterpret_cast<const char*>(name.data()), name.size());
     }
     const auto count = in.number<std::uint32_t>();
     const auto base = state.snapshot ? state.snapshot->index : Index{0};

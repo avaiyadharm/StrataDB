@@ -88,6 +88,10 @@ foreach(test convergence recovery batch_recovery snapshot)
 endforeach()
 
 if(Python3_Interpreter_FOUND)
+    add_test(NAME replication.install
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/snapshot_install.py"
+            $<TARGET_FILE:stratadb_replica>)
+    set_tests_properties(replication.install PROPERTIES TIMEOUT 60)
     add_test(NAME replication.processes
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/replica_processes.py"
             $<TARGET_FILE:stratadb_replica>)

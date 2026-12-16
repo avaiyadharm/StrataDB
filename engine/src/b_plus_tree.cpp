@@ -487,6 +487,23 @@ void BPlusTree::for_each_from(std::int64_t key, const std::function<bool(IndexEn
     visit_from({key, {}}, visit);
 }
 
+std::vector<BPlusTree::NodeInfo> BPlusTree::topology(std::size_t limit) const {
+    if (!limit || limit > 256) throw std::invalid_argument("Expected a topology limit of 1 to 256 nodes");
+    std::lock_guard lock(mutex_);
+    require_operable();
+    std::vector<PageId> queue{root_};
+    std::vector<NodeInfo> nodes;
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        auto node = read_node(queue[i]);
+        for (const auto child : node.children) {
+            if (queue.size() == limit) break;
+            queue.push_back(child);
+        }
+        nodes.push_back({node.id, node.leaf, node.next, std::move(node.keys), std::move(node.children)});
+    }
+    return nodes;
+}
+
 void BPlusTree::drop() {
     validate();
     std::lock_guard lock(mutex_);

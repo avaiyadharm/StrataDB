@@ -329,6 +329,28 @@ void snapshot() {
     require(reopened.inspect_sql("SELECT * FROM ledger").rows.size() == 1);
     reopened.validate();
 
+    const Membership receiver{2, voters};
+    const auto stage = [&](const auto& file, NodeId source, const SnapshotBoundary& boundary) {
+        return DatabaseMachine::stage_snapshot(file, fixture.dir, uuid, receiver, source, boundary);
+    };
+    check_failure([&] { stage(published, 2, info.boundary()); });
+    check_failure([&] { stage(published, 4, info.boundary()); });
+    check_failure([&] { stage(damaged, 1, info.boundary()); });
+    auto mismatch = info.boundary();
+    ++mismatch.index;
+    check_failure([&] { stage(published, 1, mismatch); });
+    const auto candidate = stage(published, 1, info.boundary()) / "replica.sdb";
+    check_failure([&] { DatabaseMachine foreign(candidate, {}, uuid, 1); });
+    {
+        DatabaseMachine target(candidate, {}, uuid, receiver.self);
+        require(target.applied() == 1 && !target.inspect_indexes("ledger").empty());
+        require(target.apply(2, batch) == ApplyResult::applied);
+        require(target.inspect_sql("SELECT * FROM ledger").rows ==
+                std::vector<Row>{{std::int64_t{1}, std::int64_t{90}}});
+        target.validate();
+    }
+    require(machine.applied() == 2 && read_snapshot(published, uuid, 1).database == image.database);
+
     auto wrong = info.boundary();
     wrong.checksum ^= 1;
     check_failure([&] { node.compact(wrong); });

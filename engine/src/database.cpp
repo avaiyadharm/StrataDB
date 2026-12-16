@@ -701,6 +701,29 @@ std::vector<std::byte> Database::replica_image(std::size_t byte_limit) const {
     return impl_->pool->committed_image(byte_limit);
 }
 
+void Database::rebind_staged_replica(std::string_view uuid, std::uint32_t source, std::uint32_t recipient) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->require_open(identity());
+    if (!impl_->replica_identity || impl_->replica_identity->first != uuid ||
+        impl_->replica_identity->second != source || !recipient || recipient == source) {
+        throw std::runtime_error("Invalid snapshot source or destination identity");
+    }
+    std::optional<RecordId> marker;
+    impl_->catalog->for_each([&](HeapRecord record) {
+        const auto fields = decode_record(record.payload);
+        if (std::get<std::int32_t>(fields.at(0)) != replica_identity_kind) return true;
+        marker = record.id;
+        return false;
+    });
+    if (!marker) throw CorruptionError("Missing staged replica identity");
+    const auto bytes = encode_record(Row{replica_identity_kind, std::string(uuid),
+                                         static_cast<std::int64_t>(recipient)});
+    impl_->mutate(identity(), [&] {
+        if (!impl_->catalog->update(*marker, bytes)) throw CorruptionError("Missing staged identity record");
+        impl_->replica_identity->second = recipient;
+    });
+}
+
 void Database::bind_replica_identity(std::string_view uuid, std::uint32_t node) {
     std::lock_guard lock(impl_->mutex);
     impl_->require_open(identity());

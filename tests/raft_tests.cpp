@@ -337,6 +337,19 @@ void compaction() {
     follower.apply([&](Index index, const Entry& entry) { require(index == base + 1 && entry == suffix); });
     require(follower.applied() == base + 1);
 
+    for (const bool compatible : {true, false}) {
+        MemoryStorage receiver;
+        receiver.state = {7, 2, {{4, EntryKind::barrier, {}}, suffix}};
+        Node target({1, voters}, receiver, 0, 24);
+        require(target.snapshot_contact(2, 7, 1));
+        const SnapshotBoundary incoming{1, compatible ? 4u : 5u, 8192, 18};
+        rejects([&] { target.install(2, 6, incoming, "generation-ABC123"); });
+        target.install(2, 7, incoming, "generation-ABC123");
+        require(target.committed() == 1 && target.applied() == 1 && receiver.state.vote == 2);
+        require(target.log().size() == (compatible ? 1u : 0u));
+        rejects([&] { target.install(2, 7, incoming, "generation-DEF456"); });
+    }
+
     Node leader({1, voters}, storage, 0, 19, {}, verify);
     const auto election = leader.tick(1000);
     require(std::get<Vote>(election.at(0).rpc).last == base + 1);

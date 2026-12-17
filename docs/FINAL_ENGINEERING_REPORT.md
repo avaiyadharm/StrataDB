@@ -1,81 +1,50 @@
 # StrataDB release assessment
 
-**Ready for a local engineering demonstration.** Full release verification remains open. The work here is based on `89f3642fdc5959b4a78ce198c4a2b699ec3718d6` on main. The starting checkout was clean. These changes are local. No commit, push, tag or publication was made.
+**Ready for a local portfolio demonstration.** The published engine passed six hosted jobs. Local verification also reproduced the storage, SQL, recovery and replication results. A public demonstration video remains to be recorded.
 
-## Change scope
+## Revision and scope
 
-The starting revision already includes session and transaction history, startup redo metrics, bounded native tree and frame inspection, snapshot cancellation and conservative generation cleanup. This pass preserved the writer policy, redo protocol, on-disk format and replicated state machine. The original 52 tests remain.
+Starting and ending HEAD on main was `f444a1f141dd5390bc53f81e4b2045208d292263`. The checkout began clean. The 35 files previously reported as local changes since `89f3642` are in this commit, including the warehouse demo, Studio changes, 14 screenshots and the additional warehouse test. No commit, push, tag or publication was made during the review.
 
-The warehouse fixture seeds indexed inventory, collects statistics and checks rollback. The new `studio.warehouse` test verifies exact results and execution paths for lookup, range, aggregation over a hash join and a sequential scan. It also requires a branch root. All four Storage jobs require registration. Studio exposes sample queries only in warehouse mode. Catalog navigation opens an index directly. The narrow layout keeps controls and plan details within the viewport.
+The original benchmark driver aborted in a source archive at `git rev-parse HEAD`. It also always printed “+ local changes” in Git checkouts. The revised driver identifies archives, tolerates an unavailable Git executable and checks working tree status before labelling a checkout. All three portfolio trials completed in the extracted archive after this repair. No database or test logic changed.
 
-## Local evidence
+## Hosted evidence for f444a1f
 
-Intel macOS, Apple Clang 21, Python 3.13.2. Local builds used the dependency-free CTest runner. Hosted Storage continues to fetch checksum-pinned GoogleTest.
+| Job | Evidence |
+| --- | --- |
+| [Storage matrix](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459207) | 53/53 in each of four jobs on macOS and Ubuntu, Debug with sanitizers off and on. All registered studio.warehouse. The workflow fetches SHA-256 pinned GoogleTest and checks required test registration. |
+| [Runtime integration](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047/job/154192311747) | Installed SDK, authenticated HTTPS, credential rejection, election and restart persistence passed. Chrome DOM and Python Playwright suites passed. |
+| [Runtime container](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047/job/154192311096) | Two independent Linux Compose projects reached healthy status before and after restart. Assertions covered UID 10001, private mount readability, loopback publishing, authenticated HTTPS, native SQL, replicated reads from all three members and clean shutdown. |
 
-| Check | Result | CTest wall time |
+The Dockerfile sets GID 10001. The probe checks UID and file access directly. The hosted logs show no reported crash. These short tests do not establish long-term resource usage. Invalid credential checks ran in the host supervisor test. Interactive HTTPS login in the browser remains unverified.
+
+## Clean local runs
+
+A temporary `git archive` extraction contained no previous build products. Each configuration used its own build tree on Intel macOS 26.6.2 with Apple Clang 21.0.0 and Python 3.13.2. The local CTest runner required no GoogleTest download. Timings exclude compilation.
+
+| Configuration | Passed | CTest time |
 | --- | ---: | ---: |
-| Debug | 53/53 | 52.85 s |
-| Release | 53/53 | 31.48 s |
-| Debug with ASan and UBSan | 53/53 | 114.32 s |
-| Targeted ThreadSanitizer admission, ownership and scheduler inspection | 3/3 | 4.09 s |
-| Fresh source-only Release copy | 53/53 | 37.11 s |
+| Release | 53/53 | 36.20 s |
+| Debug | 53/53 | 58.55 s |
+| Debug with ASan and UBSan | 53/53 | 117.15 s |
+| Targeted ThreadSanitizer | 3/3 | 5.47 s |
 
-The fresh copy included tracked and unignored new source files with no existing build products. It passed `make test dataset JOBS=3`. A wheel built offline installed into a fresh virtual environment and passed the isolated SDK smoke test. `make https` verified credential and certificate rejection, authenticated native SQL, election and replicated persistence across restart. `make demo PORT=0` served all four sample queries and an HTTP count of 2,048.
+These runs include the differential SQL suite, B+ Tree model, admission, transaction and redo recovery, replica elections, retry receipts, snapshot installation, cancellation and follower recovery. ThreadSanitizer scope is limited to session ownership, admission and scheduler inspection.
 
-Connected Chrome exercised the two live environments in the [recording guide](DEMONSTRATION.md). Checks included keyboard submission, malformed and disallowed SQL, empty and truncated results, exact signed 64-bit maximum, plan selection, slots, frame eligibility, scheduler history, large tree navigation, two replayed pages, three replica roles, compacted state, a replicated read and standalone disconnect. At a 390 × 844 viewport, the document width fell from 561 to 375 CSS pixels for 375 available pixels after the layout fix. The gallery contains 14 captures.
+A locally built wheel passed the isolated installed SDK test. The host HTTPS smoke test passed across restart. The README storage, embedded SQL, remote CLI and SDK examples worked on temporary files and free ports. The warehouse served all four queries over HTTP with exact expected results and plans. The earlier connected Chrome walkthrough and [14 screenshots](DEMONSTRATION.md) are separate from the hosted automation.
 
-## Reproduction and remaining gates
+## Local failures and limits
 
-- Use `make test`, `make debug`, `make sanitize`, `make tsan`, `make dataset` and `make https`. See [verification commands](RELEASE_CHECKLIST.md) for the existing local build directories.
-- Run `make browser` with Chrome and Python Playwright installed. The isolated Chrome process aborted with SIGABRT during macOS application registration before a DOM appeared. Python Playwright was unavailable locally. The connected walkthrough establishes separate evidence. Interactive HTTPS login still needs a browser check.
-- Run `make docker` with access to the Docker daemon. Compose configuration and shell syntax passed. Access to the Docker Desktop socket was denied and workspace policy rejected elevation for a version check. Image execution, UID 10001 access to private mounts, published ports and persistence in both container modes remain unverified. Follow [deployment instructions](LOCAL_DEPLOYMENT.md).
-- After explicit authorization, verify Storage and Runtime jobs against the exact published revision. Record the video from the live fixtures. Do not infer hosted success from local results.
+- **Failed launch.** Python Playwright 1.56.0 installed in a disposable environment. Chrome still exited with SIGABRT before assertions. Separately, a cached Chromium headless shell failed macOS Mach port registration with permission denied. The hosted browser checks passed. [Browser reproduction](RELEASE_CHECKLIST.md) requires a host that permits isolated browser processes.
+- **Blocked locally.** Docker 29.5.2 and Compose 5.1.4 were installed. Compose parsed the configuration. The workspace denied access to the Docker Desktop socket. The [macOS procedure](LOCAL_DEPLOYMENT.md) remains optional for platform-specific mount verification.
+- **Scope.** A single exclusive writer, local trusted native protocols, fixed three-member replication and a smaller replicated SQL subset constrain deployment. The cluster and standalone warehouse are separate. Real device power loss, dynamic membership and public multi-host deployment are outside these checks.
 
-## Measurements
+## Measurements and deliverables
 
-The [benchmark report](PORTFOLIO_BENCHMARKS.md) preserves earlier raw measurements including 57.82 µs indexed range versus 3,631.57 µs forced scan on 6,000 rows, and 3.99× higher throughput in a 60-row local four-row batch experiment. The fresh SDK recheck yielded a median of 186.77 µs for typed lookups. Its variability leaves the cause of earlier latency changes unresolved.
+The [recheck](PORTFOLIO_BENCHMARKS.md) measured 68.11 µs indexed versus 3,833.62 µs forced scan for identical five-row results and 27.009 versus 109.921 rows/s for single and four-row replicated requests. Concurrent builds affected the measurement environment. See the raw evidence for latency variation, buffer behavior and snapshot recovery.
 
-## Local file inventory
+The local review changed `.gitignore`, `benchmarks/portfolio.py`, `README.md`, `ARCHITECTURE.md` and the documentation files DEMONSTRATION, FINAL_ENGINEERING_REPORT, INTERVIEW, LOCAL_DEPLOYMENT, PORTFOLIO_BENCHMARKS and RELEASE_CHECKLIST. It added `benchmarks/results/release-f444a1f-macos.txt`. No build tree, database, private key or credential file was included in the diff.
 
-### Modified (18)
+Start with `make demo`. Use the [recording guide](DEMONSTRATION.md) and [interview notes](INTERVIEW.md). Review and publish local changes only with authorization, then verify both workflows against the new SHA. The current hosted evidence does not cover these unpublished edits.
 
-- `.github/workflows/storage.yml`
-- `ARCHITECTURE.md`
-- `README.md`
-- `docs/DEMONSTRATION.md`
-- `docs/FINAL_ENGINEERING_REPORT.md`
-- `docs/INTERVIEW.md`
-- `docs/LOCAL_DEPLOYMENT.md`
-- `docs/PORTFOLIO_BENCHMARKS.md`
-- `docs/RELEASE_CHECKLIST.md`
-- `docs/STUDIO.md`
-- `studio/demo.py`
-- `studio/server.py`
-- `studio/static/index.html`
-- `studio/static/studio.css`
-- `studio/static/studio.js`
-- `tests/CMakeLists.txt`
-- `tests/browser_acceptance.py`
-- `tests/docker_smoke.sh`
-
-### Added (17)
-
-- `Makefile`
-- `benchmarks/results/sdk-recheck-macos.csv`
-- `docs/screenshots/admission.jpg`
-- `docs/screenshots/catalog.jpg`
-- `docs/screenshots/frames.jpg`
-- `docs/screenshots/pages.jpg`
-- `docs/screenshots/plan.jpg`
-- `docs/screenshots/recovery.jpg`
-- `docs/screenshots/redo.jpg`
-- `docs/screenshots/replicas.jpg`
-- `docs/screenshots/sessions.jpg`
-- `docs/screenshots/slots.jpg`
-- `docs/screenshots/subtree.jpg`
-- `docs/screenshots/transactions.jpg`
-- `docs/screenshots/tree.jpg`
-- `docs/screenshots/warehouse.jpg`
-- `studio/commerce.py`
-
-Suggested commit message — `Verify Studio warehouse plans and document live recovery and replica inspection`.
+Suggested commit message — `Support source archive benchmarks and document verified release results`.

@@ -4,7 +4,7 @@ Use a four-minute recording with two disposable environments. Keep personal path
 
 ## Prepare both terminals
 
-Run `make demo` from the repository root. Open the printed loopback URL. Once the build finishes, run the following in another terminal and open its separate URL in a second tab.
+Before recording, run `make build` to finish compilation. Start the recording and run `make demo` from the repository root. Open the printed loopback URL. Once the build finishes, run the following in another terminal and open its separate URL in a second tab.
 
 ```sh
 python3 tests/browser_acceptance.py build-release --serve
@@ -54,6 +54,27 @@ Show the [local measurements](PORTFOLIO_BENCHMARKS.md) with the workload sizes. 
 ```sh
 ctest --test-dir build-release -V -R '^inspection\.(scheduler|replay|tree)$'
 STRATADB_TEST_INSTALL_TIMING=1 ctest --test-dir build-release -V -R '^replication\.(install|cancel)$'
+```
+
+## Narration cues
+
+- **Opening.** “I built StrataDB to see what happens between a SQL statement and a durable page. This command starts a temporary warehouse. The monitor has 17 units because the attempted update rolled back.”
+- **Query.** “The point lookup follows an index. Now watch 2,048 joined rows become four category totals. I can select each step to compare estimated and measured rows.”
+- **Storage.** “This branch points to real leaf pages. Inside a heap page the slot directory locates records. A pinned frame has to stay resident.”
+- **Recovery.** “I switched to a database that was interrupted after publishing redo. This panel reports what startup actually replayed.”
+- **Replication.** “These are separate local processes. A committed batch stored 42 units. The snapshot boundary tells us where the leader compacted its history.”
+- **Closing.** “All four hosted storage configurations passed 53 tests each. On a separate 6,000-row workload the index visited 21 candidates for the same five rows as the scan. These are local measurements.”
+
+## Exact supplementary queries
+
+Run these on the warehouse tab. Select Explain analyze separately for each statement.
+
+```sql
+SELECT id, item, quantity FROM inventory WHERE id >= 101 AND id <= 105 ORDER BY id
+```
+
+```sql
+SELECT COUNT(*) AS products FROM inventory WHERE quantity > 0
 ```
 
 ## Studio gallery

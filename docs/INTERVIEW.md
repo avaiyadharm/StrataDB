@@ -26,3 +26,37 @@
   \item Validated 53 local tests in Debug, Release and ASan/UBSan builds and measured 3.99$\times$ higher row throughput with four-row batches in a 60-row loopback experiment.
 \end{itemize}
 ```
+
+## Repository description
+
+C++20 relational database with persistent B+ Trees, cost-based SQL plans, physical redo recovery, a local Raft replication experiment and a browser for inspecting live engine state.
+
+## Two-minute architecture explanation
+
+I wanted to follow a query from SQL down to a page on disk and explain what happens if the process stops halfway through a write. I built the storage layer around 4 KiB pages. Records have stable slot identifiers, so an index can refer to a record even when its bytes move inside a page. A shared buffer pool keeps hot pages in memory. A guard pins a frame for the duration of an access and releases it when the guard goes out of scope.
+
+The planner uses statistics to choose an access path. For example, in one warehouse query the primary key bounds identify five consecutive products. In a separate 6,000-row benchmark, an index range visited 21 candidates. A residual filter left five matches. A forced scan checked all 6,000 and returned the same rows. Studio lets me inspect those plan decisions and the actual index pages.
+
+For transactions I chose shared readers and a single exclusive writer. The writer keeps changes private until commit. The engine publishes redo before applying database pages. If the process crashes after publication, startup can restore the committed page images. The cost of this design is that a long transaction can delay other sessions.
+
+Replication runs in a separate three-process experiment. A particularly useful test is losing the reply to a committed write. A client can retry the same batch because its receipt is part of the replicated state. A follower that falls too far behind can install a verified snapshot, recover the receipt and catch up on later log entries. I test this with process exits and packet loss on loopback. Multi-host security and dynamic membership are outside the experiment.
+
+## Questions to rehearse
+
+**Why store a slot number instead of a byte offset in an index?** Compaction changes physical offsets. A slot supplies indirection. Forwarded rows may require another page read.
+
+**What makes a range scan efficient?** After descending to the first matching leaf, the cursor follows leaf links until the upper bound. Retrieving scattered heap rows can still make a broad range expensive.
+
+**What does the OS page cache change?** A buffer miss can hit the OS cache. Engine read counters alone cannot establish physical disk I/O. A successful buffered write also does not establish durable storage.
+
+**Why pin and latch separately?** A pin keeps the frame resident. A latch coordinates access to its contents. RAII releases both on ordinary returns and exceptions.
+
+**How do you keep a writer from waiting behind an endless stream of new readers?** Admission queues later readers behind an already waiting writer. Existing readers still have to finish.
+
+**What if a crash occurs after some committed pages reach disk?** Recovery reapplies published page images. Repeating the same images is safe. The replay test opens the database a second time to confirm the redo has been retired.
+
+**What if two of three replicas become unreachable?** One member cannot form a majority for a new commit. A client that lost its response must preserve the original request identity when retrying.
+
+**Why test retries after compaction?** The original log entry may be gone. Restoring the receipt with the database and applied position lets the new leader recognize a duplicate.
+
+**When would you choose a nested loop?** A small input or a tight memory budget can make building a hash table unattractive. Compare actual row counts and memory costs before generalizing from a single join benchmark.

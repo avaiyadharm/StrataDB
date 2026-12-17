@@ -100,14 +100,26 @@ with connect(port=8818) as db:
     print(db.inspect("frames", limit=4))
 ```
 
+## Verification and benchmarks
+
+At `f444a1f`, [Storage](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459207) passed 53/53 tests on both macOS and Ubuntu with sanitizers on and off. [Runtime](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047) passed both integration and container jobs. The [engineering report](docs/FINAL_ENGINEERING_REPORT.md) separates those results from local checks.
+
+Run `make benchmark` for three Release trials. Use `make https` to check authenticated startup and persistence on the host. See [deployment prerequisites](docs/LOCAL_DEPLOYMENT.md) before running `make docker`.
+
 ## Measurements and scope
 
 The local Release benchmark returned the same five rows in 57.82 µs with an index range and 3,631.57 µs with a forced scan. Those are medians of three 101-query trials on 6,000 rows. The [full evaluation](docs/PORTFOLIO_BENCHMARKS.md) includes memory, latency, replication, runtime overhead and raw evidence.
 
-This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The live Studio walkthrough ran in Chrome. The standalone browser scripts, container runtime and hosted checks for these changes still need verification. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
+This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The live Studio walkthrough ran in Chrome. Hosted Ubuntu ran both automated browser scripts and the standalone and replicated Docker checks. Local macOS Docker access and isolated Chrome launch remain restricted. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
 
 
-Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. An experimental three-process replica cluster runs a fixed set of logical writes over loopback. The standalone server still provides the full existing SQL interface.
+## How a write reaches disk
+
+- **Storage.** A record ID identifies a page and slot. A B+ Tree maps integer keys to records. RAII guards pin and latch frames in a shared LRU or CLOCK buffer pool. Raw storage users call `sync()` explicitly.
+- **Transactions.** Readers share admission. One writer works on private page changes. Commit publishes physical redo before applying database pages. Recovery can replay the same images safely after interruption.
+- **Replication.** A separate fixed three-member Raft experiment commits a supported SQL batch with its retry receipt. Compaction retains a snapshot boundary. A lagging follower verifies the transferred image, installs a new database generation and applies the remaining log.
+
+## Engineering references
 
 - [Architecture and verification](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)

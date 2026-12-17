@@ -59,3 +59,25 @@ Four-row batches delivered 3.99× the row rate with similar request latency. The
 Run `python3 benchmarks/network_bench.py build-release/stratadb_server` after `make build`. The [additional local sample](../benchmarks/results/sdk-recheck-macos.csv) covers three trials of 200 typed lookups and 30 streamed scans per trial. Lookup medians were 300.95, 151.06 and 186.77 µs. The median of trial p95 values was 326.88 µs. A complete 1,000-row scan took 19.61 ms at the median of trial medians.
 
 The 186.77 µs lookup median lies between the earlier 139.71 and 209.16 µs samples. A single trial varied enough to span that difference. The client measurement includes scheduling, loopback transport and result decoding. Assigning the change to the engine or SDK would require alternating builds under controlled load with separate client and server timings.
+
+## Source archive recheck at f444a1f
+
+[Raw output including storage counters](../benchmarks/results/release-f444a1f-macos.txt) · [Storage trace and lookup method](BENCHMARKS.md)
+
+A fresh source archive used the same Intel x86-64 MacBook Pro, macOS 26.6.2, Apple Clang 21.0.0, C++20 Release and Python 3.13.2. The only driver change was revision reporting for archives without Git metadata. Regression builds and tests shared the machine during this run. Use these results for reproducibility checks. The timing differences from the earlier run cannot be attributed to engine changes.
+
+Run `make benchmark`, then repeat `build-release/storage_bench 5000` three times. The table takes the median of three trial values, using each trial's p50 for repeated latency samples.
+
+| Workload per trial | Result |
+| --- | ---: |
+| 128 point searches on 5,000 records, B+ Tree and heap scan | 24.74 µs and 742.45 µs |
+| 101 range queries per path on 6,000 records, index and forced scan | 68.11 µs and 3,833.62 µs |
+| 5,000 accesses over 256 pages with 32 frames, LRU and CLOCK hit rates | 71.52% and 67.00% |
+| 200 typed TCP lookups on 1,000 rows | 327.58 µs |
+| 12,000 rows joined to 250 labels, hash and nested loop | 78.92 ms and 1,407.60 ms |
+| 60 replicated rows, individual writes and four-row batches | 27.009 and 109.921 rows/s |
+| 20 snapshot samples on 1,024 rows, capture and verification | 9.38 ms and 2.97 ms |
+| Two-row follower fixture, receiver transfer and installation | 67.09 ms and 7.87 ms |
+| Follower restart to applied suffix, ordinary run including injected packet loss | 178.97 ms |
+
+Both range paths returned five rows. The index examined 21 candidates and the scan examined all 6,000. Both cache policies flushed 500 dirty pages in every trial. The three SDK lookup p95 values were 417.80, 585.90 and 1,555.64 µs. Scheduling and concurrent work remain possible contributors to the spread. This run cannot isolate a cause.

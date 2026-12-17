@@ -1,0 +1,138 @@
+Source: f444a1f, archive-aware revision reporting in benchmarks/portfolio.py
+revision source archive (no Git metadata)
+mode,trial,repetitions,rows_per_request,median_us,p95_us
+typed_lookup,1,200,1,291.56,417.80
+stream_scan,1,30,1000,29480.59,35930.19
+typed_lookup,2,200,1,327.58,585.90
+stream_scan,2,30,1000,32491.08,48304.22
+typed_lookup,3,200,1,355.97,1555.64
+stream_scan,3,30,1000,27576.63,35439.42
+trial 1
+operation,samples,median_us,p95_us
+native_frames,501,12.129,17.445
+native_lookup,501,16.487,30.528
+autocommit 100_updates_ms 269.022706
+batch 100_updates_ms 26.141452
+sdk_lookup n 100 median_us 288.3745 p95_us 448.469 ops_s 3266.04
+sdk_frames n 100 median_us 1734.7585 p95_us 2369.197 ops_s 576.19
+studio_lookup n 100 median_us 2782.4325 p95_us 6515.093 ops_s 250.81
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,68.11
+forced_scan,sequential_scan,101,5,6000,4902.32
+stream,12000,83.5627,2146304
+collect,12000,100.519,22122496
+hash_join,250,85.6346,2232320
+nested_join,250,1448.15,2224128
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,9380.58,12170.8,2972.02,3274.87
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,37.773,24.263
+4,60,15,36.416,109.921
+transfer_us=67094 install_us=7867
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.30 state_bytes=420->120 restart_to_suffix_ms=176.52
+crash=True retained_db_snapshot_bytes=188593 compact_ms=3.64 state_bytes=420->120 restart_to_suffix_ms=13.39
+trial 2
+operation,samples,median_us,p95_us
+native_frames,501,10.645,12.209
+native_lookup,501,14.912,27.17
+autocommit 100_updates_ms 209.037684
+batch 100_updates_ms 17.704554
+sdk_lookup n 100 median_us 136.9305 p95_us 243.182 ops_s 6719.16
+sdk_frames n 100 median_us 1021.106 p95_us 1274.657 ops_s 951.38
+studio_lookup n 100 median_us 2092.197 p95_us 8082.677 ops_s 318.78
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,58.485
+forced_scan,sequential_scan,101,5,6000,3833.62
+stream,12000,73.0909,2117632
+collect,12000,96.8611,22118400
+hash_join,250,71.6211,2195456
+nested_join,250,1388.25,2220032
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,9248.76,10543.6,2882.48,4296.55
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,36.583,27.009
+4,60,15,36.950,106.835
+transfer_us=66125 install_us=7860
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.10 state_bytes=420->120 restart_to_suffix_ms=186.18
+crash=True retained_db_snapshot_bytes=188593 compact_ms=3.31 state_bytes=420->120 restart_to_suffix_ms=11.83
+trial 3
+operation,samples,median_us,p95_us
+native_frames,501,10.418,10.765
+native_lookup,501,14.846,15.291
+autocommit 100_updates_ms 171.686927
+batch 100_updates_ms 15.746999
+sdk_lookup n 100 median_us 128.257 p95_us 178.081 ops_s 7398.51
+sdk_frames n 100 median_us 966.578 p95_us 1098.69 ops_s 1017.81
+studio_lookup n 100 median_us 1937.7105000000001 p95_us 12284.53 ops_s 302.18
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,70.653
+forced_scan,sequential_scan,101,5,6000,3766.35
+stream,12000,72.0158,2105344
+collect,12000,85.1291,22081536
+hash_join,250,78.9159,2236416
+nested_join,250,1407.6,2220032
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,10811.3,16306.5,3314.7,4143.51
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,36.805,27.035
+4,60,15,36.312,110.319
+transfer_us=67286 install_us=8155
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.24 state_bytes=420->120 restart_to_suffix_ms=178.97
+crash=True retained_db_snapshot_bytes=188593 compact_ms=3.77 state_bytes=420->120 restart_to_suffix_ms=11.96
+storage trial 1
+workload,operations,ops_per_second,p50_ns,p95_ns,p99_ns
+heap_insert,5000,38964.1,14590,54490,106118
+heap_lookup,5000,109936,13258,17500,46992
+heap_update,5000,35143.1,25235,66896,113402
+heap_grow,250,10278.1,75624,204148,269719
+heap_scan,5,73.2815,1.40171e+07,1.47788e+07,1.47788e+07
+heap_stream,5,82.7435,1.15193e+07,1.26402e+07,1.26402e+07
+heap_sync,1,722.256,1.38455e+06,1.38455e+06,1.38455e+06
+heap_reopen,5,66.2538,1.47083e+07,1.54893e+07,1.54893e+07
+cache_lru,5000,140225,383,34099,74855
+cache_clock,5000,180678,274,22740,37992
+index_insert,5000,36925.6,10510,55358,346553
+indexed_lookup,128,32094,26621,57530,111605
+sequential_lookup,128,1208.82,738301,1.66902e+06,2.10454e+06
+heap_file_bytes=1597440
+cache=lru,hits=3576,misses=1424,evictions=1392,dirty_flushes=500,reads=1424,writes=500
+cache=clock,hits=3350,misses=1650,evictions=1618,dirty_flushes=500,reads=1650,writes=500
+peak_rss_bytes=9289728
+storage trial 2
+workload,operations,ops_per_second,p50_ns,p95_ns,p99_ns
+heap_insert,5000,62201.2,11258,45367,79719
+heap_lookup,5000,105120,13439,19505,50220
+heap_update,5000,42906,24453,44272,79748
+heap_grow,250,12510.5,66160,157180,295346
+heap_scan,5,68.7169,1.31075e+07,1.58781e+07,1.58781e+07
+heap_stream,5,78.0551,1.23452e+07,1.52571e+07,1.52571e+07
+heap_sync,1,910.21,1.09865e+06,1.09865e+06,1.09865e+06
+heap_reopen,5,61.3059,1.63184e+07,1.73251e+07,1.73251e+07
+cache_lru,5000,169563,332,27860,54470
+cache_clock,5000,154063,324,26477,59349
+index_insert,5000,50157.2,9405,33466,253313
+indexed_lookup,128,42053.1,22215,39886,45253
+sequential_lookup,128,1363.58,742452,1.35731e+06,1.54293e+06
+heap_file_bytes=1597440
+cache=lru,hits=3576,misses=1424,evictions=1392,dirty_flushes=500,reads=1424,writes=500
+cache=clock,hits=3350,misses=1650,evictions=1618,dirty_flushes=500,reads=1650,writes=500
+peak_rss_bytes=9293824
+storage trial 3
+workload,operations,ops_per_second,p50_ns,p95_ns,p99_ns
+heap_insert,5000,74162.7,10905,36772,58388
+heap_lookup,5000,115006,13121,17047,38959
+heap_update,5000,47743.6,24024,34089,69420
+heap_grow,250,13807.4,64062,134161,196100
+heap_scan,5,95.2174,1.06438e+07,1.0829e+07,1.0829e+07
+heap_stream,5,104.826,9.58244e+06,9.68906e+06,9.68906e+06
+heap_sync,1,1088.46,918727,918727,918727
+heap_reopen,5,93.3116,1.02859e+07,1.08363e+07,1.08363e+07
+cache_lru,5000,223546,261,22420,25011
+cache_clock,5000,199883,272,22537,25054
+index_insert,5000,56167.1,6900,31351,192174
+indexed_lookup,128,38746.5,24743,41522,51435
+sequential_lookup,128,1261.58,809072,1.52982e+06,1.72383e+06
+heap_file_bytes=1597440
+cache=lru,hits=3576,misses=1424,evictions=1392,dirty_flushes=500,reads=1424,writes=500
+cache=clock,hits=3350,misses=1650,evictions=1618,dirty_flushes=500,reads=1650,writes=500
+peak_rss_bytes=8953856

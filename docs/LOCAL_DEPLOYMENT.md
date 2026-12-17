@@ -45,15 +45,28 @@ Wait for the service to become healthy before each probe. Open https://127.0.0.1
 
 ## Host verification
 
-With ports 7410, 7432, 17431–17433 and 18431–18433 free, run the disposable smoke test against an existing build.
+With ports 7410, 7432, 17431–17433 and 18431–18433 free, run the disposable smoke test from the repository root.
 
 ```sh
-python3 tests/deployment_smoke.py build-studio-readiness-release
+make https
 ```
 
 This runs the supervisor directly with private temporary credentials, exercises both credential rejection and authenticated health checks, and restarts the SQL server and three replicas. The host test and Compose configuration check passed locally. Container execution needs a running Docker daemon and verification of mounted file permissions on the target host.
 
 ## Runtime verification boundaries
+
+[Hosted Linux execution](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047/job/154192311096) passed at `f444a1f`. The two projects reached healthy status at startup and after restart. The probe checks UID 10001 and file readability. The Dockerfile specifies GID 10001. Invalid credentials and certificate rejection were exercised separately in the host smoke test.
+
+For a local rerun, start Docker Desktop, wait for the engine and use an ordinary terminal from the repository root. Stop any demo using port 7410 first.
+
+```sh
+docker context show
+docker version
+docker info
+docker compose version
+make docker
+```
+
 
 Run `make docker` on Linux or Docker Desktop for macOS. The underlying script `tests/docker_smoke.sh` uses disposable project names, generated credentials, Linux-only per-user ACLs and separate standalone and clustered volumes. It requires Docker Compose with health waits, OpenSSL, Python and, on Linux, setfacl. Each mode probes mounted files as UID 10001 before startup and checks the loopback port mapping. It checks gateway HTTPS, live native reads, replicated SQL, restart persistence and shutdown. It leaves the named volumes intact. Run it only on an isolated test host with the published port free.
 

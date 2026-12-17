@@ -21,3 +21,17 @@ state.raft*
 .env
 credentials
 generation-*/.candidate
+.venv-*/
+venv/
+*.py[cod]
+.pytest_cache/
+*.crt
+*.p12
+.env.*
+!.env.example
+!.env.template
+*.sdb-journal
+*.sdb-shm
+*.sdb-wal
+*.swp
+.idea/

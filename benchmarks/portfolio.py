@@ -67,7 +67,20 @@ def inspections(directory):
         assert db.query("SELECT * FROM items") == [(1, 200)]
 
 
-print("revision", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), "+ local changes")
+def revision():
+    # A source archive can even be extracted inside an unrelated Git checkout.
+    if not (root / ".git").exists():
+        return "source archive (no Git metadata)"
+    try:
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                           stderr=subprocess.DEVNULL).strip()
+        return git("rev-parse", "HEAD") + (" + local changes" if git("status", "--porcelain") else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown (Git unavailable)"
+
+
+print("revision", revision())
 os.environ["STRATADB_TEST_INSTALL_TIMING"] = "1"
 run(sys.executable, "benchmarks/network_bench.py", native)
 for trial in range(3):

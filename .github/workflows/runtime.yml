@@ -1,0 +1,40 @@
+name: Runtime
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build native services
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 3
+      - name: Install SDK and verify the installed package
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install ./sdk/python
+          .venv/bin/python -I tests/sdk_smoke.py build/stratadb_server
+      - name: Verify HTTPS and replicated persistence
+        run: python3 tests/deployment_smoke.py build
+      - name: Provision Chrome and browser automation
+        run: |
+          .venv/bin/python -m pip install playwright
+          .venv/bin/python -m playwright install --with-deps chrome
+          google-chrome --version
+      - name: Verify Studio against native services
+        run: |
+          python3 tests/studio_browser.py build/stratadb_server
+          .venv/bin/python tests/browser_acceptance.py build
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify standalone and clustered containers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl
+          bash tests/docker_smoke.sh

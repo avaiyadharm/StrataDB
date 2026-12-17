@@ -19,6 +19,7 @@ public:
     virtual ssize_t read(int fd, std::span<std::byte> bytes, off_t offset);
     virtual ssize_t write(int fd, std::span<const std::byte> bytes, off_t offset);
     virtual int sync(int fd);
+    virtual void recovery_event(std::string_view, std::uint64_t, std::uint64_t) {}
     virtual void transaction_event(std::string_view event);
 };
 

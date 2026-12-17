@@ -19,7 +19,7 @@ A raw storage pool supports one legacy heap owner and multiple index anchors. A 
 
 See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational design](docs/RELATIONAL_DESIGN.md) and the [SQL subset](docs/SQL_GRAMMAR.md).
 
-## Roadmap
+## Implementation and verification
 
 | Area | Implementation | Verification gate |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ See [transactions and recovery](docs/TRANSACTIONS.md), [embedded relational desi
 | Transactions and recovery | Serialized writes, physical redo and synchronous checkpoints. The server retains a bounded history of redo and recovery events. | Process crash tests and documented isolation guarantees |
 | Server and clients | Loopback TCP, remote CLI, typed Python SDK, streaming and runtime counters. The management gateway supports authenticated HTTPS. Native endpoints assume trusted loopback clients. | End-to-end client workflows and frame validation |
 | Replication | Fixed three-node Raft, atomic clustered SQL within the supported subset, persistent retry receipts and cluster identity, local snapshot export, and a verified consensus-core compaction boundary. Identified local clusters support leader compaction and automatic peer installation. Multi-host operation remains open. | Seeded partition tests, three-process failover, database recovery, snapshot corruption and boundary restart tests |
-| Native inspection | SQL catalog, structured plans, runtime counters and replica roles, positions and leader progress. Inspection includes B+ Tree nodes, page summaries, buffer frames, scheduler counters and snapshot positions. Detailed transaction histories remain open. | Engine-backed metadata and process integration tests |
+| Native inspection | SQL catalog, structured plans, runtime counters and replica roles, positions and leader progress. Inspection includes B+ Tree nodes, page summaries, buffer frames, scheduler counters and snapshot positions. The server exposes bounded lifecycle events and startup replay counts. | Engine-backed metadata and process integration tests |
 | Studio | Local read-only SQL, catalog, structured plan output, and live replica views. Selectable plan steps and engine views await browser verification. | Studio HTTP integration and startup tests |
 | Performance and packaging | Storage, query and replication benchmarks and a local walkthrough. The authenticated supervisor passed host smoke tests. Container runtime and browser demonstrations remain unverified. | Reproducible commands, measured results and deployment smoke tests |
 
@@ -40,3 +40,51 @@ See [shared page ownership and index invariants](docs/BUFFER_AND_INDEX.md) and [
 Use C++20 without compiler extensions. Build with warnings enabled on Apple Clang, Clang or GCC. Use four spaces and explicit fixed-width fields in the disk format. Run CTest for each storage change and use an AddressSanitizer and UndefinedBehaviorSanitizer build for local verification. Linux and macOS CI should run from clean build directories.
 
 See [replicated application and durability](docs/DISTRIBUTED_ARCHITECTURE.md) and [consensus and peer protocol](docs/RAFT_CONSENSUS.md).
+
+## Standalone execution and observation
+
+In the Compose configuration only the authenticated gateway is published on host loopback. The native clients, SQL server and optional replicas share a trusted network namespace. The browser sees bounded JSON projections of engine state.
+
+```mermaid
+flowchart TD
+    UI["Studio"] -->|HTTPS| Gateway["Read-only gateway"]
+    Gateway --> Client["Python SDK"]
+    Client -->|TCP| Session["Native session"]
+    Session --> Scheduler["FIFO admission"]
+    Scheduler --> Plan["Statistics and cost-based planner"]
+    Plan --> Exec["SQL operators"]
+    Exec --> Heap["Slotted heap"]
+    Exec --> Index["B+ Tree"]
+    Heap --> Pool["Guarded buffer frames"]
+    Index --> Pool
+    Pool --> Overlay["Private write overlay"]
+    Overlay --> Redo["Published physical redo"]
+    Redo --> Sync["Apply pages and sync"]
+    Sync --> Retire["Retire redo"]
+    Session --> Inspect["Inspection request"]
+    Inspect --> Scheduler
+    Inspect --> Pool
+    Inspect --> Index
+```
+
+The write path shows commit ordering. A clean read does not publish redo. The scheduler and frame views copy metadata under their own locks. A session never retains another session's address for telemetry.
+
+## Replicated state and snapshots
+
+```mermaid
+flowchart TD
+    SDK["Replica client"] --> Leader["Identified leader"]
+    Leader --> Log["Durable Raft log"]
+    Log --> Majority["Majority replication"]
+    Majority --> Apply["Apply committed batch"]
+    Apply --> Receipt["Rows, request receipt and applied index"]
+    Receipt --> Capture["Snapshot at applied index"]
+    Capture --> Compact["Compact prefix and retain suffix"]
+    Compact --> Transfer["Chunked UDP and acknowledgments"]
+    Transfer --> Verify["Validate and rebind recipient"]
+    Verify --> Generation["Private generation and local archive"]
+    Generation --> Publish["Atomic Raft state replacement"]
+    Publish --> Resume["Open selected generation and apply suffix"]
+```
+
+The standalone and replicated stores are independent. Each replica serializes application. Snapshot transfer is used for peers behind the compacted boundary. The diagrams describe control and data dependencies. Only telemetry from a running process describes observed events.

@@ -1,4 +1,5 @@
 #include "stratadb/raft/database_machine.hpp"
+#include "stratadb/storage/disk_manager.hpp"
 #include "stratadb/raft/file_storage.hpp"
 #include "stratadb/raft/rpc.hpp"
 #include "stratadb/relational/sql.hpp"
@@ -19,6 +20,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <span>
@@ -35,6 +37,8 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -111,6 +115,7 @@ public:
         if (::fcntl(socket_.fd, F_SETFL, O_NONBLOCK) != 0 || ::fcntl(socket_.fd, F_SETFD, FD_CLOEXEC) != 0) {
             fail("configure peer socket");
         }
+        collect_candidates();
         const auto bind_address = address(peers_[id_ - 1]);
         if (::bind(socket_.fd, reinterpret_cast<const sockaddr*>(&bind_address), sizeof(bind_address)) != 0) {
             fail("bind loopback peer socket");
@@ -139,7 +144,10 @@ public:
                 pending_.reset();
             }
             node_.apply([&](Index index, const Entry& entry) {
+                const bool suffix = node_.snapshot() && index == node_.snapshot()->index + 1;
+                if (suffix) installation_checkpoint("before_suffix");
                 const auto result = machine_->apply(index, entry);
+                if (suffix) installation_checkpoint("after_suffix");
                 if (pending_ && pending_->index == index) {
                     if (!pending_->ticket) {
                         std::cout << "COMMITTED " << index << ' '
@@ -173,12 +181,28 @@ private:
             store_.save(membership, {});
         }
         const auto state = store_.load(membership);
-        if (!state.generation.empty()) directory_ /= state.generation;
+        if (!state.generation.empty()) {
+            directory_ /= state.generation;
+            if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory_)))
+                throw std::runtime_error("Invalid active generation directory");
+        }
         const auto database = directory_ / "replica.sdb";
         if (state.snapshot && !std::filesystem::is_regular_file(std::filesystem::symlink_status(database))) {
             throw std::runtime_error("Missing active snapshot database");
         }
-        machine_ = std::make_unique<DatabaseMachine>(database, nullptr, cluster_uuid_, id_);
+        std::shared_ptr<stratadb::storage::DiskIo> io;
+#ifdef STRATADB_INSTALL_TESTS
+        if (!state.generation.empty()) {
+            struct SuffixIo : stratadb::storage::DiskIo {
+                void transaction_event(std::string_view event) override {
+                    if (event == "after_data_page") installation_checkpoint("suffix_page");
+                    if (event == "before_wal_write") installation_checkpoint("suffix_wal");
+                }
+            };
+            io = std::make_shared<SuffixIo>();
+        }
+#endif
+        machine_ = std::make_unique<DatabaseMachine>(database, io, cluster_uuid_, id_);
         return membership;
     }
 
@@ -386,6 +410,9 @@ private:
         Incoming(const Incoming&) = delete;
         Incoming& operator=(const Incoming&) = delete;
         Transfer transfer;
+#ifdef STRATADB_INSTALL_TESTS
+        std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+#endif
         std::string path;
         int fd;
     };
@@ -434,11 +461,66 @@ private:
                      reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) < 0) ++dropped_;
     }
 
+    // An extra link marks only internally created boundaries. Never claim an existing export.
+    static std::filesystem::path marker(const std::filesystem::path& dir, Index index) {
+        return dir / (".owned-" + std::to_string(index));
+    }
+
+    void collect_candidates() const {
+        namespace fs = std::filesystem;
+        if (!node_.snapshot() || cluster_uuid_.empty()) return;
+        // Startup holds the consensus lock and has validated the selected database and archive.
+        // No transfer has started. Limit reclamation to unchanged, fully staged candidates.
+        std::error_code error;
+        fs::directory_iterator it(state_file_.parent_path(), error);
+        for (; !error && it != fs::directory_iterator{}; it.increment(error)) {
+            const auto dir = it->path();
+            try {
+                if (!fs::is_directory(it->symlink_status()) || !dir.filename().string().starts_with("generation-")
+                    || fs::equivalent(dir, directory_)) continue;
+                const auto owner = dir / ".candidate";
+                if (!fs::is_regular_file(fs::symlink_status(owner)) || fs::file_size(owner) > 128) continue;
+                Index index{};
+                std::uint64_t inode{};
+                if (!(std::ifstream(owner) >> index >> inode) || !index || index > node_.snapshot()->index) continue;
+                const auto db = dir / "replica.sdb";
+                const auto file = dir / ("snapshot-" + std::to_string(index) + ".raftsnap");
+                const auto tag = marker(dir, index);
+                if (!fs::is_regular_file(fs::symlink_status(tag)) || !fs::is_regular_file(fs::symlink_status(file))
+                    || !fs::equivalent(tag, file) || fs::hard_link_count(file) != 2 ||
+                    std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) != 4) continue;
+                struct Lock {
+                    int fd;
+                    ~Lock() { if (fd >= 0) ::close(fd); }
+                } lock{::open(db.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
+                struct stat st{};
+                if (lock.fd < 0 || ::fstat(lock.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+                    st.st_ino != inode || ::flock(lock.fd, LOCK_EX | LOCK_NB)) continue;
+                const auto image = read_snapshot(file, cluster_uuid_, id_);
+                if (image.info.index != index || image.database.size() != static_cast<std::size_t>(st.st_size)) continue;
+                std::vector<std::byte> bytes(image.database.size());
+                if (::read(lock.fd, bytes.data(), bytes.size()) != st.st_size || bytes != image.database) continue;
+                installation_checkpoint("cleanup");
+                fs::remove(db);
+                fs::remove(file);
+                fs::remove(tag);
+                fs::remove(owner);
+                fs::remove(dir);
+            } catch (const std::exception& e) {
+                std::cerr << "Candidate cleanup deferred " << e.what() << std::endl;
+            }
+        }
+    }
+
     void retire_archive(const std::filesystem::path& directory, const SnapshotBoundary& old) const {
         const auto file = directory / ("snapshot-" + std::to_string(old.index) + ".raftsnap");
         try {
-            if (read_snapshot(file, cluster_uuid_, id_).info.boundary() == old) {
+            const auto tag = marker(directory, old.index);
+            if (std::filesystem::is_regular_file(std::filesystem::symlink_status(tag)) &&
+                std::filesystem::equivalent(tag, file) &&
+                read_snapshot(file, cluster_uuid_, id_).info.boundary() == old) {
                 std::filesystem::remove(file);
+                std::filesystem::remove(tag);
             }
         } catch (const std::exception& error) {
             std::cerr << "Snapshot retirement deferred " << error.what() << std::endl;
@@ -477,6 +559,8 @@ private:
 #ifdef STRATADB_INSTALL_TESTS
         const auto* stop = std::getenv("STRATADB_TEST_INSTALL_CRASH");
         if (stop && name == stop) ::_exit(89);
+        const auto* full = std::getenv("STRATADB_TEST_INSTALL_FULL");
+        if (full && name == full) throw std::system_error(ENOSPC, std::generic_category(), std::string(name));
 #endif
     }
 
@@ -533,7 +617,11 @@ private:
         }
         auto& rx = incoming_->transfer;
         rx.deadline = now() + 2000;
+#ifdef STRATADB_INSTALL_TESTS
+        if (offset && std::getenv("STRATADB_TEST_PAUSE_RECEIVER")) return;
+#endif
         if (offset == rx.offset) {
+            installation_checkpoint("staging");
             auto remaining = payload;
             while (!remaining.empty()) {
                 const auto count = ::write(incoming_->fd, remaining.data(), remaining.size());
@@ -544,11 +632,17 @@ private:
             rx.offset += payload.size();
         }
         if (rx.offset != rx.total()) { transmit(rx, true); return; }
+#ifdef STRATADB_INSTALL_TESTS
+        const auto received = std::chrono::steady_clock::now();
+#endif
         std::filesystem::path generation;
         try {
             generation = DatabaseMachine::stage_snapshot(incoming_->path, state_file_.parent_path(),
                                                          cluster_uuid_, {id_, voters}, peer, b);
         } catch (const std::exception& error) {
+#ifdef STRATADB_INSTALL_TESTS
+            if (std::getenv("STRATADB_TEST_INSTALL_FULL")) throw;
+#endif
             std::cerr << "Rejected snapshot " << error.what() << std::endl;
             incoming_.reset();
             transmit(request, true);
@@ -556,20 +650,47 @@ private:
         }
         auto candidate = std::make_unique<DatabaseMachine>(generation / "replica.sdb", nullptr, cluster_uuid_, id_);
         const auto local = candidate->publish_rebound(generation, b.term);
+        std::filesystem::create_hard_link(generation / archive(b.index).filename(), marker(generation, b.index));
+        struct stat st{};
+        if (::lstat((generation / "replica.sdb").c_str(), &st)) fail("stat candidate");
+        {
+            std::ofstream owner(generation / ".candidate");
+            owner << b.index << ' ' << st.st_ino << std::endl;
+            if (!owner) fail("record candidate");
+        }
         installation_checkpoint("before_publish");
         const auto retired = node_.snapshot();
         node_.install(peer, term, local, generation.filename().string());
         installation_checkpoint("after_publish");
+
         machine_.swap(candidate);
         directory_.swap(generation);
         ++installed_;
+#ifdef STRATADB_INSTALL_TESTS
+        if (std::getenv("STRATADB_TEST_INSTALL_TIMING")) {
+            const auto end = std::chrono::steady_clock::now();
+            std::cerr << "transfer_us="
+                      << std::chrono::duration_cast<std::chrono::microseconds>(received - incoming_->started).count()
+                      << " install_us=" << std::chrono::duration_cast<std::chrono::microseconds>(end - received).count()
+                      << std::endl;
+        }
+#endif
         outgoing_.fill(std::nullopt);
         // Only retire files from the previously selected generation while its DB lock is held.
         if (retired && generation != state_file_.parent_path()) {
-            retire_archive(generation, *retired);
+            const auto owner = generation / ".candidate";
+            const auto previous = generation / "replica.sdb";
             std::error_code error;
-            std::filesystem::remove(generation / "replica.sdb", error);
-            std::filesystem::remove(generation, error); // succeeds only when empty
+            Index original{};
+            std::uint64_t inode{};
+            struct stat selected{};
+            if (std::filesystem::is_regular_file(std::filesystem::symlink_status(owner, error)) &&
+                (std::ifstream(owner) >> original >> inode) && original && original <= retired->index &&
+                !::lstat(previous.c_str(), &selected) && S_ISREG(selected.st_mode) && selected.st_ino == inode) {
+                retire_archive(generation, *retired);
+                if (std::filesystem::remove(previous, error)) std::filesystem::remove(owner, error);
+                std::filesystem::remove(generation, error); // succeeds only when empty
+            }
         }
         transmit(rx, true);
         incoming_.reset();
@@ -680,7 +801,10 @@ private:
                     }
                     const auto index = machine_->applied();
                     const auto path = archive(index);
-                    if (!std::filesystem::exists(path)) machine_->create_snapshot(node_, directory_);
+                    if (!std::filesystem::exists(path)) {
+                        machine_->create_snapshot(node_, directory_);
+                        std::filesystem::create_hard_link(path, marker(directory_, index));
+                    }
                     const auto image = read_snapshot(path, cluster_uuid_, id_);
                     if (image.info.index != index) throw std::runtime_error("Snapshot index mismatch");
                     const auto old = node_.snapshot();

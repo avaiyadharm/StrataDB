@@ -155,6 +155,11 @@ void Page::require_slot(SlotId slot) const {
     }
 }
 
+std::size_t Page::payload_offset(SlotId slot) const {
+    require_slot(slot);
+    return read<std::uint16_t>(image_, entry_offset(slot) + 2);
+}
+
 SlotState Page::state(SlotId slot) const {
     require_slot(slot);
     return static_cast<SlotState>(std::to_integer<std::uint8_t>(image_[entry_offset(slot)]));

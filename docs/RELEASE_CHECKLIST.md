@@ -1,19 +1,48 @@
 # StrataDB release checklist
 
-Starting revision `2cec6e5`. The project remains experimental. Rows are ordered by dependency. Each acceptance check must run against the supported entry point.
+Current base `129725f` on main. The release remains open for browser, container and hosted verification. The historical records below describe earlier source revisions.
 
-| Priority and subsystem | Current status and evidence | Remaining work, dependency and risk | Acceptance check |
-| --- | --- | --- | --- |
-| Essential · consensus boundary | Implemented and verified in `engine/src/raft_node.cpp` and `tests/raft_tests.cpp` | Explicit compaction on identified leaders | Exercise election, forward probes and restart with a compacted suffix in `raft.compaction` |
-| Essential · receiver staging | Implemented in `engine/src/raft_snapshot.cpp` and `engine/src/database.cpp` | This produces an inactive candidate. Interrupted staging can leave a private generation on disk | Reopen a staged image under the recipient identity, retry the original batch and check the index, row contents and unchanged archive |
-| Essential · installation and recovery | Implemented and exercised in `examples/replica.cpp` and `engine/src/raft_file_storage.cpp` | The generation and suffix share one state image. Extend crash coverage to first suffix application and disk exhaustion | Interrupt each publication step and restart twice. Verify identity, receipts, rows, index and monotonic committed progress |
-| Essential · peer transfer and live compaction | Live loopback flow verified in `examples/replica.cpp` and `tests/snapshot_install.py` | Injected chunk, acknowledgment and final reply loss pass. Superseded boundaries and prior selected generations are retired. Extend term-change, disk exhaustion, orphan and interrupted cleanup coverage | Stop a follower, compact on the majority, restart, transfer, catch up the suffix, elect a leader and verify further SQL writes across three processes |
-| High · physical inspection | Native APIs tested in `engine/src/b_plus_tree.cpp` and `buffer_pool.cpp` | Bounded views reach the SDK and Studio. Browser interaction, large-tree navigation and explicit truncation metadata need verification | Compare physical references, pin counts and real splits with known workloads and validate after reopen |
-| High · runtime inspection | Partial in `engine/src/session.cpp`, `redo_log.cpp` and `examples/replica.cpp` | Admission counters, a bounded redo ring and transfer positions are integrated. Per-session details, transaction history and recovery replay telemetry tests remain | Exercise contention, rollback, crash recovery and follower catch-up. Compare events with actual state |
-| High · protocol and Studio | Partial in `engine/src/protocol.cpp`, `sdk/python`, `studio/server.py` and `studio/static` | Engine inspectors and selectable plan steps are implemented. Verify accessibility, navigation and stale-state handling in Chrome | Run browser automation against live services including errors, empty results, plan navigation and cluster views |
-| High · deployment and security | Dockerfile, compose.yaml, deploy/local.py and optional HTTPS authentication in studio/server.py | Run the container with real mounted credentials and verify persistent volumes. Native services remain local | Test clean startup, rejected credentials, restart persistence and independent replica volumes |
-| Release · evidence and presentation | Partial in `benchmarks`, `README.md`, `ARCHITECTURE.md` and `studio/demo.py` | Measure transfer, catch-up and storage costs after integration. Finish branding, diagrams, real screenshots and walkthrough | Reproduce documented setup from a clean checkout and verify all commands and published measurements |
-| Scope · multi-host operation | Deferred intentionally | Local three-member configuration remains the supported experiment | Document the trust boundary and supported deployment |
+## Local verification
+
+| Requirement | Status | Evidence and remaining limits |
+| --- | --- | --- |
+| Admission and transaction history | Completed and verified | session.cpp, session_scheduler.hpp, database.cpp. Run inspection.scheduler and sessions.admission. Two active readers, a waiting writer and later reader, commit, rollback and disconnect passed. Only registered sessions have live detail |
+| Redo replay | Completed and verified | redo_log.cpp and examples/server.cpp. inspection.replay crashes at durable publication and after a page. Both restart twice with the expected indexed rows. Startup failures report to stderr |
+| Snapshot interruption and cancellation | Completed and verified for injected cases | examples/replica.cpp, raft_file_storage.cpp, raft_snapshot.cpp. replication.install, replication.cancel and raft.compaction passed. Both process fixtures also passed three consecutive runs. Actual device exhaustion and power loss remain untested |
+| Retention | Completed and verified for owned candidates | snapshot_install.py covers interruption before cleanup, repeated generation swaps, independent exports and unrelated files. Unmarked, partial or ambiguous directories require offline review |
+| Large index, slots, frames | Completed and verified through native services | b_plus_tree.cpp, buffer_pool.cpp, database.cpp, runtime_inspection.py. inspection.tree traversed 8,502 keys and checked the 256-node limit, depth, child order, leaf links, extreme keys and frame eligibility. Changing data may shift pagination |
+| SDK installation | Completed and verified | sdk/python and tests/sdk_smoke.py. An offline wheel installed into a fresh environment, connected to a live server, and retrieved exact BIGINT values and metadata |
+| Studio HTTP and demo | Completed and verified | studio/server.py, studio/demo.py, studio.integration and studio.startup. Catalog, SELECT, plan output, views, read-only enforcement, origin and response checks passed. Both demo queries reproduced on a disposable source copy |
+| Studio browser and screenshots | Blocked by environment | Chrome 159.0.8154.107 exited with signal 6 before producing a DOM. Playwright unavailable locally. tests/studio_browser.py and tests/browser_acceptance.py are configured for hosted execution. No visual, keyboard, browser-authentication or screenshot sign-off |
+| Deployment security | Completed and verified on host within local scope | studio/server.py, deploy/local.py, tests/deployment_smoke.py and deployment_probe.py. Missing, short and unauthorized credentials rejected, certificate trust checked, authenticated SQL and replicated persistence passed. Native ports remain trusted local services |
+| Docker runtime and mounted credentials | Blocked by environment | Docker Desktop socket absent. Compose configuration and bash syntax passed. tests/docker_smoke.sh awaits Linux runtime. Docker Desktop file sharing permissions remain unverified |
+| Final performance evaluation | Completed and verified | benchmarks/portfolio.py ran three trials. See [raw evidence and caveats](PORTFOLIO_BENCHMARKS.md) |
+| Clean reproducibility | Completed and verified locally | A fresh source-only copy built and passed all 52 tests, installed the SDK, ran SQL, started Studio and restarted a cluster. No CI dependency download was needed. A separate build with BUILD_TESTING off passed host deployment checks |
+| Presentation | Prepared | README, architecture, [recording guide](DEMONSTRATION.md) and [interview notes](INTERVIEW.md). Capture and video remain outstanding |
+| Hosted jobs | Implemented but awaiting verification | storage.yml preserves the Ubuntu and macOS matrix. runtime.yml adds integration and container jobs. No final commit or push authorized |
+| Multi-host operation | Deferred intentionally | Trusted local networking only. Concurrent writers, MVCC, sharding and dynamic membership are unsupported by design |
+
+### Verification commands
+
+Use the following loop from the repository root after configuring the three build trees. The local Debug, Release and Debug with STRATADB_SANITIZERS=ON directories used the dependency-free CTest runner. The hosted matrix still fetches the pinned GoogleTest archive with its SHA-256 check.
+
+```sh
+for kind in debug release asan; do
+  b="build-studio-readiness-$kind"
+  cmake --build "$b" --parallel 4 || exit 1
+  UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$b" --output-on-failure --no-tests=error || exit 1
+done
+cmake -S . -B build-portfolio-tsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-fsanitize=thread
+cmake --build build-portfolio-tsan --parallel 4
+ctest --test-dir build-portfolio-tsan -R 'sessions.(admission|ownership)|inspection.scheduler' --output-on-failure --no-tests=error
+ctest --test-dir build-studio-readiness-release -R 'replication.(install|cancel)' --repeat until-fail:3 --output-on-failure
+python3 tests/deployment_smoke.py build-studio-readiness-release
+node --check studio/static/studio.js
+STRATADB_SECRETS=/tmp docker compose config -q
+bash -n tests/docker_smoke.sh
+```
+
+The /tmp placeholder above is for configuration parsing only. Use private credentials for runtime. Browser reproduction on a capable host uses `python3 tests/studio_browser.py build-studio-readiness-release/stratadb_server` and the Playwright command in runtime.yml. See [final results](FINAL_ENGINEERING_REPORT.md).
 
 ## Local verification on the working tree based on 2cec6e5
 

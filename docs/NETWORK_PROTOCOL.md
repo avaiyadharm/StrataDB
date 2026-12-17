@@ -31,6 +31,7 @@ All integers and IEEE-754 doubles use big-endian order. Every frame starts with 
 | 1 Execute | SQL string, then parameter vector |
 | 2 Stream | SELECT string, then parameter vector |
 | 3 Telemetry | Empty |
+| 4 Inspect | View name and a three-value selector, offset and limit vector |
 | 16 Columns | u32 count, then column names |
 | 17 Row | Value vector |
 | 18 Complete | u64 affected rows |
@@ -49,6 +50,16 @@ Telemetry reports admitted connections, active workers serving sockets, refusals
 
 ## Native inspection
 
-Standalone request type 4 uses the existing string plus typed parameter row encoding. The string names the view. The parameters are an index name (empty for non-tree views), BIGINT offset and BIGINT limit from 1 through 64. Responses reuse the columns, row, completion and error frames. Physical inspection reads committed metadata under the database lock and rejects incompatible write ownership. Page and tree inspection can populate buffers and affect cache counters.
+Standalone request type 4 uses the existing string plus typed parameter row encoding. The string names the view. The parameters are a view-specific selector, BIGINT offset and BIGINT limit from 1 through 64. Responses reuse the columns, row, completion and error frames. Physical inspection reads committed metadata under the database lock and rejects incompatible write ownership. Page and tree inspection can populate buffers and affect cache counters.
 
 The SDK exposes `db.inspect(view, index="", offset=0, limit=32)`. Views include `pages`, `tree`, `frames`, `buffer`, `scheduler` and `redo`. The tree preview uses breadth-first order and covers at most 256 nodes. Integer keys appear as decimal text. The scheduler reports current readers, writer presence, queue depth and cumulative admissions. Redo history is a newest-first ring of 128 server-local events. Times are milliseconds since server initialization. Restart clears the ring. Replay events occur only when the engine processes a published redo segment. Separate requests can observe different states.
+
+### Runtime views
+
+The selector argument is empty except for `tree` and `slots`. Pass a heap page ID as decimal text for slots. Slot directory offsets start at 32 and advance by 16 bytes. The payload range is half-open. Deleted and forwarding slots have no local payload. Heap page summaries include the free interval. An evictable frame is resident with zero pins at sample time. Page and tree reads may change residency and counters. Frame inspection samples the directory without fetching the page.
+
+For `tree`, use the catalog index name and an optional sequence of zero-based child ordinals, such as `amount_idx/0/2`. The native implementation walks from the root and validates each step. The maximum depth for a requested path is 16. Each breadth-first preview reads at most 256 nodes after navigation. Depth zero identifies the original root. The height in levels is leaf depth plus one. Occupancy counts keys. Use `has_more` to page inside the preview and `truncated` to detect omitted descendants. Child ordinals can change across mutations.
+
+`sessions` samples up to 128 registered live sessions per database. TCP workers are capped at 64. Additional embedded sessions still participate in admission but can lack detail. Queue positions are one-based. Times are steady-clock milliseconds with a process-dependent origin. Session counters count explicit commits and rollbacks. `transactions` returns the newest 128 lifecycle events, overwriting the oldest at capacity. Event sequence numbers are database-local. Session and transaction IDs are process-local. A statement completion records a successful autocommit operation, including reads. Only explicit transactions emit committing and committed. Failed requests without a known outcome are labelled failed. The inspecting connection itself can appear. Repeated polling opens sessions and advances history. Separate pages are independent samples.
+
+`recovery` reports startup discovery, validation and completion for a committed redo file. Pages on the validation row count validated images. The completion count reflects pages replayed after successful database sync and WAL retirement. Elapsed microseconds start at recovery entry. See `redo` for the synchronization event. Clean startup has no replay rows. Corruption or I/O failure prevents startup and reports a category to stderr. No live gateway can inspect a server that failed to open. Standalone databases have no Raft generation. None of these histories is a durable audit log.

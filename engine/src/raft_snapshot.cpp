@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -120,6 +121,11 @@ std::uint64_t publish(const std::filesystem::path& directory, const SnapshotInfo
     Pending pending{std::move(pattern)};
     if (::fcntl(file.fd, F_SETFD, FD_CLOEXEC) != 0) fail("configure pending snapshot");
     write_all(file.fd, header);
+#ifdef STRATADB_INSTALL_TESTS
+    const char* full = std::getenv("STRATADB_TEST_INSTALL_FULL");
+    if (full && std::string_view(full) == "archive")
+        throw std::system_error(ENOSPC, std::generic_category(), "archive");
+#endif
     write_all(file.fd, database);
     write_all(file.fd, footer);
     sync(file.fd);
@@ -156,6 +162,13 @@ std::filesystem::path DatabaseMachine::stage_snapshot(const std::filesystem::pat
         {
             Descriptor database(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
             if (database.fd < 0) fail("create staged snapshot database");
+#ifdef STRATADB_INSTALL_TESTS
+            const char* full = std::getenv("STRATADB_TEST_INSTALL_FULL");
+            if (full && std::string_view(full) == "generation") {
+                write_all(database.fd, std::span(image.database).first(storage::page_size));
+                throw std::system_error(ENOSPC, std::generic_category(), "generation");
+            }
+#endif
             write_all(database.fd, image.database);
             sync(database.fd);
         }

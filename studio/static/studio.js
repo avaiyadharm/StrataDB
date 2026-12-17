@@ -43,6 +43,7 @@ queryForm.addEventListener("submit", async event => {
   if (!sql.value.trim()) { sql.focus(); return; }
   const buttons = queryForm.querySelectorAll("button");
   buttons.forEach(button => { button.disabled = true; });
+  const started = performance.now();
   status.textContent = "Running";
   signal(target, "Waiting for the SQL server…");
   try {
@@ -59,6 +60,7 @@ queryForm.addEventListener("submit", async event => {
     status.textContent = "Query failed";
     signal(target, error.message, true);
   } finally {
+    status.textContent += " · round trip " + Math.round(performance.now() - started) + " ms";
     buttons.forEach(button => { button.disabled = false; });
   }
 });
@@ -101,13 +103,17 @@ async function catalog() {
   } catch (error) { signal(target, error.message, true); }
 }
 
+let clusterRequest = 0;
 async function cluster() {
+  const request = ++clusterRequest;
   const target = byId("nodes");
   const choices = byId("replica-port");
   const selected = choices.value;
+  choices.replaceChildren();
   signal(target, "Contacting replicas…");
   try {
     const data = await api("/api/cluster");
+    if (request !== clusterRequest) return;
     target.replaceChildren();
     choices.replaceChildren();
     if (!data.nodes.length) signal(target, "No replica client endpoints configured.");
@@ -139,8 +145,10 @@ async function cluster() {
             metrics.append(element("dt", "Peer " + tx.peer + " · acknowledged bytes"),
               element("dd", tx.acknowledged + "/" + tx.total));
           }
-        }
-        box.append(metrics);
+          if (snapshot.retained) metrics.append(element("dt", "Retained range"),
+            element("dd", (snapshot.index + 1) + "–" + status.last_log_index));
+        } else box.append(element("p", "Snapshot telemetry unavailable"));
+        box.append(metrics, element("small", "Observed " + new Date().toLocaleTimeString()));
         const option = element("option", `Node ${status.replica.node_id}`);
         option.value = node.port;
         choices.append(option);
@@ -150,7 +158,7 @@ async function cluster() {
       target.append(box);
     }
     if ([...choices.options].some(option => option.value === selected)) choices.value = selected;
-  } catch (error) { signal(target, error.message, true); }
+  } catch (error) { if (request === clusterRequest) signal(target, error.message, true); }
 }
 byId("replica-source").addEventListener("change", event => {
   const sql = event.target.value === "sql";
@@ -181,10 +189,17 @@ let inspectionOffset = 0;
 async function inspectEngine(offset = 0) {
   const request = ++inspectionRequest;
   const view = byId("engine-kind").value;
-  const index = view === "tree" ? byId("engine-index").value.trim() : "";
+  const named = view === "tree" || view === "slots";
+  const index = named ? byId("engine-index").value.trim() : "";
   const output = byId("engine-data");
-  byId("engine-index-label").hidden = view !== "tree";
+  byId("engine-index-label").hidden = !named;
+  byId("engine-label").textContent = view === "tree" ? "Index / child path" : "Heap page ID";
+  byId("engine-index").placeholder = view === "tree" ? "Name from Catalog" : "Page number";
   byId("engine-pager").hidden = true;
+  if (view === "slots" && !index) {
+    signal(output, "Choose a heap page in Physical pages or enter its ID.");
+    return;
+  }
   if (view === "tree" && !index) {
     signal(output, "Enter an index name from Catalog and choose Refresh.");
     return;
@@ -196,10 +211,22 @@ async function inspectEngine(offset = 0) {
     if (request !== inspectionRequest) return;
     inspectionOffset = offset;
     output.replaceChildren();
-    if (!rows.length) signal(output, "No more entries.");
+    if (!rows.length) signal(output, view === "recovery" && !offset ?
+      "No committed redo segment was replayed at startup." : "No entries at this offset.");
     else {
       const columns = Object.keys(rows[0]);
       if (view === "tree" || view === "frames" || view === "pages") {
+        if (rows[0].truncated) output.append(element("p", "Truncated to 256 nodes. Select a branch and open a child to explore further."));
+        const actions = element("div", undefined, "actions");
+        const navigate = (kind, value, label) => {
+          const button = element("button", label);
+          button.onclick = () => {
+            byId("engine-kind").value = kind;
+            byId("engine-index").value = value;
+            inspectEngine();
+          };
+          actions.append(button);
+        };
         const grid = element("div", undefined, "engine-grid");
         const detail = element("p", undefined, "engine-detail");
         for (const row of rows) {
@@ -210,25 +237,33 @@ async function inspectEngine(offset = 0) {
           tile.append(element("strong", id), element("code", kind));
           tile.addEventListener("click", () => {
             for (const other of grid.children) other.setAttribute("aria-pressed", String(tile === other));
+            actions.replaceChildren();
+            if (view === "pages" && row.type === "heap") navigate("slots", row.page, "Inspect slots");
+            if (view === "tree") {
+              const name = index.split("/")[0];
+              if (index !== name) navigate("tree", name, "Return to root");
+              if (row.children) row.children.split(", ").forEach((page, i) =>
+                navigate("tree", name + row.path + "/" + i, "Child " + page));
+            }
             detail.textContent = columns.map(key => key + " · " + (row[key] ?? "—")).join("    ");
           });
           grid.append(tile);
         }
         grid.firstElementChild.click();
-        output.append(grid, detail);
+        output.append(grid, detail, actions);
       }
       output.append(table(columns, rows.map(row => columns.map(key => row[key]))));
     }
     byId("engine-pager").hidden = !offset && rows.length < 32;
     byId("engine-prev").disabled = offset === 0;
-    byId("engine-next").disabled = rows.length < 32 || (view === "tree" && offset >= 224);
-    byId("engine-position").textContent = "Offset " + offset + (view === "tree" ? " · first 256 nodes" : "");
+    byId("engine-next").disabled = rows.length < 32 || (view === "tree" && !rows[0]?.has_more);
+    byId("engine-position").textContent = "Offset " + offset + (view === "tree" && rows[0]?.truncated ? " · truncated" : "");
   } catch (error) {
     if (request === inspectionRequest) signal(output, error.message, true);
   }
 }
 byId("inspect-form").addEventListener("submit", event => { event.preventDefault(); inspectEngine(); });
-byId("engine-kind").addEventListener("change", () => inspectEngine());
+byId("engine-kind").addEventListener("change", () => { byId("engine-index").value = ""; inspectEngine(); });
 byId("engine-prev").addEventListener("click", () => inspectEngine(Math.max(0, inspectionOffset - 32)));
 byId("engine-next").addEventListener("click", () => inspectEngine(inspectionOffset + 32));
 
@@ -243,9 +278,13 @@ document.querySelectorAll("nav button").forEach(button => button.addEventListene
 }));
 byId("catalog-refresh").addEventListener("click", catalog);
 byId("cluster-refresh").addEventListener("click", cluster);
-api("/api/telemetry").then(() => {
+function refreshConnection() {
+  api("/api/telemetry").then(() => {
   byId("connection").textContent = "SQL server connected";
 }).catch(() => { byId("connection").textContent = "SQL server unavailable"; });
+}
+refreshConnection();
+setInterval(refreshConnection, 15000);
 
 function executionPlan(plan) {
   const panel = element("section", undefined, "execution-plan");

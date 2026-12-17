@@ -8,3 +8,16 @@ __pycache__/
 *.egg-info/
 /sdk/python/build/
 /sdk/python/dist/
+.venv/
+*.sdb.wal*
+*.sdb.redo*
+state.raft*
+*.raftsnap
+.receive-*
+.snapshot.pending.*
+.owned-*
+*.pem
+*.key
+.env
+credentials
+generation-*/.candidate

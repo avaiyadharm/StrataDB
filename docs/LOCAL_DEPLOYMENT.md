@@ -52,3 +52,18 @@ python3 tests/deployment_smoke.py build-studio-readiness-release
 ```
 
 This runs the supervisor directly with private temporary credentials, exercises both credential rejection and authenticated health checks, and restarts the SQL server and three replicas. The host test and Compose configuration check passed locally. Container execution needs a running Docker daemon and verification of mounted file permissions on the target host.
+
+## Runtime verification boundaries
+
+On Linux, `bash tests/docker_smoke.sh` uses disposable project names, generated credentials, per-user ACLs and separate standalone and clustered volumes. It requires Docker Compose with health waits, OpenSSL, Python and setfacl. It checks gateway HTTPS, live native reads, replicated SQL, restart persistence and shutdown. It leaves the named volumes intact. Run it only on an isolated test host with the published port free.
+
+On Docker Desktop for macOS, do not assume Linux ACLs translate across a bind mount. Keep the secret directory private. With STRATADB_SECRETS set and the image built, check access as the configured service identity before startup.
+
+```sh
+docker compose run --rm --no-deps database sh -ec '
+  id
+  test -x /run/stratadb
+  for f in cert.pem key.pem credentials; do test -r "/run/stratadb/$f"; done'
+```
+
+If this fails, leave the container stopped. Use the host-only supervisor smoke test or a Linux test host. Never grant global read access to the private key. The macOS mount probe and container health have not run locally because the Docker Desktop socket is unavailable. The host smoke test additionally rejects missing and malformed credential files and an untrusted certificate. No service needs access to the Docker socket inside the container.

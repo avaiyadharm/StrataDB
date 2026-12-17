@@ -382,7 +382,13 @@ PageInfo BufferPool::inspect_page(PageId id) {
     if (result.type == PageType::heap) {
         result.owner = page.heap_owner();
         result.free_bytes = page.free_space();
-        for (SlotId slot = 0; slot < page.count(); ++slot) result.slots.push_back(page.state(slot));
+        for (SlotId slot = 0; slot < page.count(); ++slot) {
+            const auto state = page.state(slot);
+            result.slots.push_back(state);
+            result.offsets.push_back(page.payload_offset(slot));
+            result.lengths.push_back(state == SlotState::live || state == SlotState::internal ?
+                                     page.record(slot).size() : 0);
+        }
     }
     return result;
 }

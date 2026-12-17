@@ -3,6 +3,7 @@
 #include "encoding.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <array>
 #include <bit>
 #include <limits>
@@ -487,19 +488,32 @@ void BPlusTree::for_each_from(std::int64_t key, const std::function<bool(IndexEn
     visit_from({key, {}}, visit);
 }
 
-std::vector<BPlusTree::NodeInfo> BPlusTree::topology(std::size_t limit) const {
+std::vector<BPlusTree::NodeInfo> BPlusTree::topology(std::size_t limit, std::string_view path) const {
     if (!limit || limit > 256) throw std::invalid_argument("Expected a topology limit of 1 to 256 nodes");
     std::lock_guard lock(mutex_);
     require_operable();
-    std::vector<PageId> queue{root_};
+    struct Visit { PageId page; std::string path; std::size_t depth; };
+    Visit root{root_, "", 0};
+    while (!path.empty()) {
+        if (path.front() != '/' || root.depth >= 16) throw std::invalid_argument("Invalid subtree path");
+        path.remove_prefix(1);
+        std::size_t ordinal{};
+        const auto [end, error] = std::from_chars(path.data(), path.data() + path.size(), ordinal);
+        const auto parent = read_node(root.page);
+        if (error != std::errc{} || ordinal >= parent.children.size())
+            throw std::invalid_argument("Unknown subtree");
+        path.remove_prefix(static_cast<std::size_t>(end - path.data()));
+        root = {parent.children[ordinal], root.path + "/" + std::to_string(ordinal), root.depth + 1};
+    }
+    std::vector<Visit> queue{root};
     std::vector<NodeInfo> nodes;
     for (std::size_t i = 0; i < queue.size(); ++i) {
-        auto node = read_node(queue[i]);
-        for (const auto child : node.children) {
-            if (queue.size() == limit) break;
-            queue.push_back(child);
-        }
-        nodes.push_back({node.id, node.leaf, node.next, std::move(node.keys), std::move(node.children)});
+        const auto visit = queue[i];
+        auto node = read_node(visit.page);
+        for (std::size_t j = 0; j < node.children.size() && queue.size() < limit; ++j)
+            queue.push_back({node.children[j], visit.path + "/" + std::to_string(j), visit.depth + 1});
+        nodes.push_back({node.id, node.leaf, node.next, std::move(node.keys), std::move(node.children),
+                         visit.path, visit.depth, capacity_});
     }
     return nodes;
 }

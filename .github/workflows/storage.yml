@@ -32,7 +32,8 @@ jobs:
               "raft.election", "raft.partition", "raft.schedules",
               "raft.persistence", "raft.rpc", "raft.compaction", "replication.convergence",
               "replication.recovery", "replication.processes", "replication.client",
-              "replication.batch_recovery", "replication.snapshot", "replication.install", "replication.sql",
+              "replication.batch_recovery", "replication.snapshot", "replication.install", "replication.cancel",
+              "inspection.tree", "inspection.scheduler", "inspection.replay", "replication.sql",
           }
           if missing := required - registered:
               raise SystemExit("Missing required tests: " + ", ".join(sorted(missing)))

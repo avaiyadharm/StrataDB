@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <charconv>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -641,6 +642,28 @@ Database::Inspection Database::inspect(std::string_view view, std::string_view i
                                        std::uint32_t offset, std::uint32_t limit) const {
     if (!limit || limit > 64 || index.size() > 128) throw std::invalid_argument("Invalid inspection bounds");
     using Number = std::int64_t;
+    if (view == "transactions") {
+        Inspection out{{"sequence", "session", "transaction", "monotonic_ms", "event", "mode"}, {}};
+        for (auto e : impl_->scheduler.events(offset, limit))
+            out.rows.push_back({Number(e.sequence), Number(e.session), e.transaction ? Value{Number(e.transaction)} : Value{},
+                                e.time, std::string(e.name), std::string(e.mode)});
+        return out;
+    }
+    if (view == "sessions") {
+        Inspection out{{"session", "state", "mode", "transaction", "queue_position", "wait_ms",
+                        "started_monotonic_ms", "active_ms", "commits", "rollbacks", "cancelled"}, {}};
+        for (const auto& [id, s] : impl_->scheduler.sessions()) {
+            if (offset) { --offset; continue; }
+            if (out.rows.size() == limit) break;
+            const auto now = SessionScheduler::milliseconds();
+            out.rows.push_back({Number(id), std::string(s.state), std::string(s.mode),
+                s.transaction ? Value{Number(s.transaction)} : Value{}, s.position ? Value{Number(s.position)} : Value{},
+                s.requested ? Value{(s.started ? s.started : now) - s.requested} : Value{},
+                s.started ? Value{s.started} : Value{}, s.started ? Value{now - s.started} : Value{},
+                s.commits, s.rollbacks, s.cancelled});
+        }
+        return out;
+    }
     if (view == "scheduler") {
         const auto s = impl_->scheduler.snapshot();
         return {{"readers", "writer", "waiting", "admissions"},
@@ -657,13 +680,28 @@ Database::Inspection Database::inspect(std::string_view view, std::string_view i
     }
     Inspection result;
     if (view == "frames") {
-        result.columns = {"frame", "page", "pins", "dirty", "referenced"};
+        result.columns = {"frame", "page", "pins", "dirty", "referenced", "evictable"};
         for (const auto& f : pool.inspect_frames(offset, limit)) {
             result.rows.push_back({Number(f.frame), f.page ? Value{Number(*f.page)} : Value{},
-                                   Number(f.pins), f.dirty, f.referenced});
+                                   Number(f.pins), f.dirty, f.referenced, f.page.has_value() && !f.pins});
+        }
+    } else if (view == "slots") {
+        storage::PageId id{};
+        const auto [end, error] = std::from_chars(index.data(), index.data() + index.size(), id);
+        if (error != std::errc{} || end != index.data() + index.size() || id >= pool.page_count())
+            throw std::invalid_argument("Invalid page identifier");
+        const auto page = pool.inspect_page(id);
+        if (page.type != storage::PageType::heap) throw std::invalid_argument("Expected heap page");
+        result.columns = {"page", "slot", "state", "directory_offset", "payload_offset", "length"};
+        for (std::size_t i = offset; i < page.slots.size() && result.rows.size() < limit; ++i) {
+            const auto state = page.slots[i];
+            const auto name = state == SlotState::live ? "live" : state == SlotState::deleted ? "deleted" :
+                              state == SlotState::forwarding ? "forwarding" : "internal";
+            result.rows.push_back({Number(id), Number(i), std::string(name), Number(page_header_size + i * slot_size),
+                page.lengths[i] ? Value{Number(page.offsets[i])} : Value{}, Number(page.lengths[i])});
         }
     } else if (view == "pages") {
-        result.columns = {"page", "type", "heap_owner", "free_bytes", "slots", "live", "deleted", "forwarding", "internal"};
+        result.columns = {"page", "type", "heap_owner", "free_bytes", "slots", "live", "deleted", "forwarding", "internal", "free_start", "free_end"};
         const auto count = pool.page_count();
         for (std::uint64_t i = offset; i < count && result.rows.size() < limit; ++i) {
             const auto page = pool.inspect_page(static_cast<storage::PageId>(i));
@@ -685,16 +723,23 @@ Database::Inspection Database::inspect(std::string_view view, std::string_view i
                                    storage::SlotState::forwarding, storage::SlotState::internal}) {
                     row.emplace_back(Number(std::ranges::count(page.slots, state)));
                 }
+                const auto start = page_header_size + page.slots.size() * slot_size;
+                row.emplace_back(Number(start));
+                row.emplace_back(Number(start + page.free_bytes));
             }
             row.resize(result.columns.size());
             result.rows.push_back(std::move(row));
         }
     } else if (view == "tree") {
-        const auto* found = impl_->find_index(index);
+        const auto name = index.substr(0, index.find('/'));
+        const auto* found = impl_->find_index(name);
         if (!found || offset >= 256) throw std::invalid_argument("Unknown index or topology offset");
-        result.columns = {"page", "leaf", "next_leaf", "keys", "children"};
-        const auto nodes = found->tree->topology(std::min(256u, offset + limit));
-        for (std::size_t i = offset; i < nodes.size(); ++i) {
+        result.columns = {"page", "leaf", "next_leaf", "keys", "children", "depth", "occupancy", "capacity",
+                          "path", "has_more", "truncated"};
+        const auto nodes = found->tree->topology(256, index.substr(name.size()));
+        std::size_t discovered = 1;
+        for (const auto& n : nodes) discovered += n.children.size();
+        for (std::size_t i = offset; i < nodes.size() && result.rows.size() < limit; ++i) {
             const auto& node = nodes[i];
             std::string keys, children;
             for (const auto& key : node.keys) {
@@ -706,7 +751,9 @@ Database::Inspection Database::inspect(std::string_view view, std::string_view i
                 children += std::to_string(child);
             }
             result.rows.push_back({Number(node.id), node.leaf, node.next ? Value{Number(node.next)} : Value{},
-                                   std::move(keys), std::move(children)});
+                                   std::move(keys), std::move(children), Number(node.depth), Number(node.keys.size()),
+                                   Number(node.capacity), node.path, nodes.size() > offset + limit,
+                                   discovered > nodes.size()});
         }
     } else throw std::invalid_argument("Unknown inspection view");
     return result;

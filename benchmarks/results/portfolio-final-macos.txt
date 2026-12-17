@@ -1,0 +1,80 @@
+revision 129725faaf45d2bbd666ff7c9915442e0c642bf6 + local changes
+mode,trial,repetitions,rows_per_request,median_us,p95_us
+typed_lookup,1,200,1,152.54,214.73
+stream_scan,1,30,1000,17644.88,21750.04
+typed_lookup,2,200,1,234.30,340.05
+stream_scan,2,30,1000,19633.53,25251.08
+typed_lookup,3,200,1,209.16,352.56
+stream_scan,3,30,1000,18621.47,26489.29
+trial 1
+operation,samples,median_us,p95_us
+native_frames,501,10.411,15.822
+native_lookup,501,26.077,29.452
+autocommit 100_updates_ms 179.04075
+batch 100_updates_ms 14.779057
+sdk_lookup n 100 median_us 114.525 p95_us 199.335 ops_s 7570.01
+sdk_frames n 100 median_us 1000.4085 p95_us 1182.365 ops_s 972.0
+studio_lookup n 100 median_us 1578.8975 p95_us 7628.934 ops_s 284.66
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,58.865
+forced_scan,sequential_scan,101,5,6000,3661.77
+stream,12000,67.6693,2080768
+collect,12000,82.312,21991424
+hash_join,250,68.2007,2150400
+nested_join,250,1306.99,2224128
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,9629.82,13860.7,2937.76,3135.94
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,36.240,27.440
+4,60,15,35.795,110.943
+transfer_us=67410 install_us=7841
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.19 state_bytes=420->120 restart_to_suffix_ms=186.60
+crash=True retained_db_snapshot_bytes=188593 compact_ms=3.01 state_bytes=420->120 restart_to_suffix_ms=12.00
+trial 2
+operation,samples,median_us,p95_us
+native_frames,501,10.352,10.925
+native_lookup,501,14.597,15.129
+autocommit 100_updates_ms 159.320573
+batch 100_updates_ms 14.365473
+sdk_lookup n 100 median_us 120.04849999999999 p95_us 177.617 ops_s 7643.83
+sdk_frames n 100 median_us 962.963 p95_us 1041.719 ops_s 1033.98
+studio_lookup n 100 median_us 1603.2875 p95_us 7715.625 ops_s 340.76
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,57.822
+forced_scan,sequential_scan,101,5,6000,3631.57
+stream,12000,66.6539,1970176
+collect,12000,82.2318,21970944
+hash_join,250,67.5431,2072576
+nested_join,250,1278.93,2154496
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,8955.8,9985.3,2817.36,3011.62
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,36.520,27.353
+4,60,15,36.876,109.110
+transfer_us=67468 install_us=7563
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.44 state_bytes=420->120 restart_to_suffix_ms=208.75
+crash=True retained_db_snapshot_bytes=188593 compact_ms=3.04 state_bytes=420->120 restart_to_suffix_ms=13.92
+trial 3
+operation,samples,median_us,p95_us
+native_frames,501,10.295,10.827
+native_lookup,501,14.823,14.993
+autocommit 100_updates_ms 159.417067
+batch 100_updates_ms 14.678175
+sdk_lookup n 100 median_us 115.6275 p95_us 178.514 ops_s 7844.14
+sdk_frames n 100 median_us 966.1885 p95_us 1137.317 ops_s 1009.94
+studio_lookup n 100 median_us 1526.078 p95_us 10417.023 ops_s 336.66
+mode,access,repetitions,rows,scanned,median_us
+cost_based,index_range,101,5,21,57.584
+forced_scan,sequential_scan,101,5,6000,3599.14
+stream,12000,68.3096,1941504
+collect,12000,82.9091,21942272
+hash_join,250,68.6224,2064384
+nested_join,250,1307.31,2179072
+rows,database_bytes,samples,capture_p50_us,capture_p95_us,verify_p50_us,verify_p95_us
+1024,1544192,20,9234.1,9967.1,2813.67,3170.66
+rows_per_request,total_rows,requests,request_p50_ms,rows_per_second
+1,60,60,36.386,27.368
+4,60,15,36.527,109.112
+transfer_us=67707 install_us=8016
+crash=False retained_db_snapshot_bytes=159912 compact_ms=3.47 state_bytes=420->120 restart_to_suffix_ms=185.25
+crash=True retained_db_snapshot_bytes=188593 compact_ms=2.99 state_bytes=420->120 restart_to_suffix_ms=12.19

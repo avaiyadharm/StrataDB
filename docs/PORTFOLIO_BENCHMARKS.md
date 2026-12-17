@@ -1,0 +1,55 @@
+# Local Release measurements
+
+[Final trial output](../benchmarks/results/portfolio-final-macos.txt) · [Earlier trial output](../benchmarks/results/portfolio-macos.txt) · [Workload driver](../benchmarks/portfolio.py) · [Historical measurements](BENCHMARKS.md)
+
+These are short, single-client runs on an Intel x86-64 MacBook Pro, macOS 26.6.2, Apple Clang 21, C++20 Release and Python 3.13.2. The base revision was `129725f` with local inspection, retention and telemetry changes. The final set includes the updated failure fixtures and a separate in-process microbenchmark. The CPU model was unavailable to the process. The host was shared with other work. Each trial created disposable data with normal synchronous commits. Replication used three independent native processes on IPv4 loopback. No network emulator or external client was involved.
+
+```sh
+cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSTRATADB_BUILD_BENCHMARKS=ON
+cmake --build build-perf --parallel 4
+python3 -u benchmarks/portfolio.py build-perf
+```
+
+## Query execution
+
+Results below are medians across three trials. For repeated requests the table shows the median of the three per-trial medians. Times include only the work measured by each named driver. The drivers verify row counts or values.
+
+| Workload | Local result | Comparison |
+| --- | ---: | --- |
+| Selective range plus residual predicate on 6,000 rows, 101 queries per path per trial | 57.82 µs indexed | 3,631.57 µs forced scan. Both return five rows. The index visits 21 records versus 6,000 |
+| Join 12,000 rows to 250 labels | 68.20 ms hash | 1,306.99 ms nested loop. Both return a count of 250 |
+| Read 12,000 rows with 1 KiB payloads | 67.67 ms streamed | 82.31 ms collected |
+| Peak process RSS during the read | 1,970,176 bytes streamed | 21,970,944 bytes collected. Includes the process and runtime |
+| 100 durable updates over TCP | 159.42 ms autocommit | 14.68 ms inside one explicit transaction. Only the batch commits as a unit |
+
+The selective access path reduced median time by about 63× for this predicate. The optimizer also selected a sequential scan for a broad predicate. The data does not predict the crossover point for other distributions.
+
+## Client and inspection costs
+
+| Request | Repetitions per trial | Median | Median of trial p95s |
+| --- | ---: | ---: | ---: |
+| Native C++ lookup on one row | 501 | 14.82 µs | 15.13 µs |
+| Native C++ frame inspection | 501 | 10.35 µs | 10.93 µs |
+| Typed SDK lookup on 1,000 rows | 200 | 209.16 µs | 340.05 µs |
+| SDK stream of 1,000 IDs | 30 | 18.62 ms | 25.25 ms |
+| SDK lookup on one row | 100 | 115.63 µs | 178.51 µs |
+| Native frame inspection through SDK, up to 32 frames | 100 | 966.19 µs | 1,137.32 µs |
+| Same one-row lookup through Studio HTTP | 100 | 1,578.90 µs | 7,715.63 µs |
+
+The native operations each receive a warm-up. The SDK reused an open connection. Studio opened a native session and read-only transaction per request. Its median includes HTTP, JSON, TCP and scheduling. Compare these as end-to-end paths. They differ in result delivery, protocol overhead and connection setup. The raw file includes request rates. The 30-sample tail is especially sensitive to scheduling.
+
+## Replication and recovery
+
+| Measurement | Median across three trials | Notes |
+| --- | ---: | --- |
+| One row per durable request | 27.368 rows/s | 60 requests, median request 36.386 ms |
+| Four rows per durable request | 109.112 rows/s | 15 requests, median request 36.527 ms |
+| Snapshot capture | 9.23 ms | 1,024 indexed rows, 1,544,192 database bytes, 20 samples per trial, median p95 9.99 ms |
+| Archive verification | 2.82 ms | Same images, median p95 3.14 ms |
+| Leader compaction including export | 3.44 ms | Small install fixture. Consensus state shrank from 420 to 120 bytes |
+| Receiver transfer | 67.47 ms | First accepted chunk to complete image, including intermediate reply loss |
+| Receiver installation | 7.84 ms | Staging, rebinding, archive creation, state publication and owner swap |
+| Follower restart to applied suffix | 186.60 ms | Includes process startup, injected packet loss, retransmission and polling |
+| Database and archive logical bytes across members | 159,912 | Two-row fixture after catch-up. Excludes consensus metadata and hard-link aliases |
+
+Four-row batches delivered 3.99× the row rate with similar request latency. The slowest final batch trial delivered 109.110 rows/s. Compared with the earlier local trials the 1,000-row typed lookup median increased from 139.71 to 209.16 µs, despite the faster in-process range query. This is a regression in the observed sample and needs isolated profiling before drawing causal conclusions. Earlier single runs measured 26.328 and 105.601 rows/s, with 14.46 ms capture and 4.70 ms verification. Run-to-run variability and scheduling prevent attributing differences to a code change. The prior 64.10 ms catch-up smoke sample used different fault conditions. The separately labelled crash fixture includes deliberately retained test files and restarts from an already published generation. Its byte counts and recovery times are unsuitable for ordinary transfer comparisons. These samples measure neither sustained capacity nor performance over a wide-area network.

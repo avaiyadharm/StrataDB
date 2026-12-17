@@ -32,6 +32,7 @@ struct PageInfo {
     storage::HeapOwner owner = 0;
     std::size_t free_bytes = 0;
     std::vector<storage::SlotState> slots{};
+    std::vector<std::size_t> offsets{}, lengths{};
 };
 
 struct BufferStats {

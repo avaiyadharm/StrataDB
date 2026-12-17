@@ -1,0 +1,122 @@
+"""Run on a Chrome-capable machine against disposable native services."""
+from pathlib import Path
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from contextlib import ExitStack
+
+from playwright.sync_api import expect, sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from studio.server import StudioServer
+from stratadb import connect, ProtocolError
+from replica_processes import Replica, leader, ports, wait_for
+from network_integration import server
+
+
+def check(page, index):
+    def view(name):
+        page.locator(f'button[data-view="{name}"]').click()
+
+    def inspect(kind, expected):
+        page.select_option("#engine-kind", kind)
+        expect(page.locator("#engine-data")).to_contain_text(expected)
+
+    expect(page.locator("#connection")).to_have_text("SQL server connected")
+    editor = page.locator("#sql")
+    editor.fill("SELECT id FROM items WHERE id = 9223372036854775807")
+    editor.press("Control+Enter")
+    expect(page.locator("#results tbody")).to_have_text("9223372036854775807")
+    page.click('button[value="analyze"]')
+    page.locator(".operator-flow button").last.click()
+    expect(page.locator(".operator-details")).to_contain_text("project")
+    editor.fill("SELECT * FROM items WHERE id = -1")
+    page.click('button[value="query"]')
+    expect(page.locator("#results")).to_contain_text("No matching rows")
+    editor.fill("SELECT * FROM missing")
+    page.click('button[value="query"]')
+    expect(page.locator("#results .error")).to_be_visible()
+    view("catalog")
+    page.locator("#tables button").first.click()
+    expect(page.locator("#schema")).to_contain_text(index)
+    view("engine")
+    expect(page.locator(".engine-detail")).to_contain_text("metadata")
+    inspect("frames", "evictable")
+    inspect("transactions", "opened")
+    inspect("recovery", "complete")
+    inspect("tree", "Enter an index")
+    page.fill("#engine-index", index)
+    page.locator("#engine-index").press("Enter")
+    expect(page.locator("#engine-data")).to_contain_text("Truncated to 256")
+    page.locator("#engine-data .actions button").first.click()
+    expect(page.locator("#engine-data")).to_contain_text("Return to root")
+    view("cluster")
+    expect(page.locator("#nodes .node")).to_have_count(3)
+    expect(page.locator("#nodes")).to_contain_text("leader")
+    expect(page.locator("#nodes")).to_contain_text("Snapshot index")
+    page.set_viewport_size({"width": 600, "height": 820})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 1440, "height": 960})
+
+
+def run(build):
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        dbfile = Path(temp) / "live.sdb"
+        executable = str(build / "stratadb_server")
+        with server(executable, dbfile) as port, connect(port=port) as db:
+            db.execute("CREATE TABLE items (id BIGINT PRIMARY KEY)")
+            db.begin()
+            for i in range(8500):
+                db.execute("INSERT INTO items VALUES (?)", (i,))
+            db.commit()
+            index = db.execute("SHOW INDEXES FROM items").rows[0][0]
+        with subprocess.Popen([executable, str(dbfile), "0"], stdout=subprocess.PIPE,
+                              env=dict(os.environ, STRATADB_TEST_REDO_CRASH="after_wal_publish")) as proc:
+            try:
+                with connect(port=int(proc.stdout.readline().split()[1])) as db:
+                    try:
+                        db.execute("INSERT INTO items VALUES (?)", (2**63-1,))
+                    except (OSError, EOFError, ProtocolError):
+                        pass
+                assert proc.wait(timeout=5) == 87
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        native = ExitStack()
+        stack.callback(native.close)
+        port = native.enter_context(server(executable, dbfile))
+        udp, tcp = ports(), ports(socket.SOCK_STREAM)
+        nodes = {}
+        for i in range(1, 4):
+            node = Replica(str(build / "stratadb_replica"), Path(temp), i, udp, tcp[i-1],
+                           "bd545505-b52a-4136-a152-8816e743ca36")
+            stack.callback(node.stop, crash=True)
+            node.ready()
+            nodes[i] = node
+        wait_for(lambda: leader(nodes))
+        gateway = stack.enter_context(StudioServer(0, port, tcp))
+        thread = threading.Thread(target=gateway.serve_forever)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(gateway.shutdown)
+        pw = stack.enter_context(sync_playwright())
+        browser = pw.chromium.launch(channel="chrome", chromium_sandbox=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 960})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda message: print(message.type, message.text))
+        page.goto(gateway.origin)
+        check(page, index)
+        assert not errors, errors
+        native.close()
+        expect(page.locator("#connection")).to_have_text("SQL server unavailable", timeout=22000)
+        assert not errors, errors
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve())

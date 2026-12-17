@@ -10,6 +10,8 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+#include <string>
+#include <string_view>
 
 namespace stratadb::index {
 
@@ -42,8 +44,11 @@ public:
         storage::PageId next;
         std::vector<IndexEntry> keys;
         std::vector<storage::PageId> children;
+        std::string path;
+        std::size_t depth;
+        std::uint16_t capacity;
     };
-    std::vector<NodeInfo> topology(std::size_t limit = 128) const;
+    std::vector<NodeInfo> topology(std::size_t limit = 128, std::string_view path = {}) const;
     void drop();
     void sync();
 

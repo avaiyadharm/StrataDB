@@ -2,6 +2,8 @@
 
 **Database engineering from first principles.**
 
+[![Storage](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml)
+
 Run a SQL query, follow its execution plan and inspect the B+ Tree pages behind it. StrataDB pairs a C++20 relational engine with a read-only browser workspace and a three-process local Raft experiment.
 
 [Studio walkthrough](docs/STUDIO.md) · [Local HTTPS deployment](docs/LOCAL_DEPLOYMENT.md) · [Snapshot recovery](docs/RAFT_SNAPSHOTS.md) · [Verification and limitations](docs/RELEASE_CHECKLIST.md)
@@ -18,16 +20,25 @@ flowchart TD
     Cluster --> Member[Per-member database, log and snapshots]
 ```
 
-StrataDB is a C++20 database engine project. Its storage engine implements a persistent heap with variable-length records, stable record IDs, a typed record codec, and fixed-size pages.
+StrataDB implements persistent 4 KiB slotted pages, integer B+ Trees, cost-based SQL planning, physical redo recovery and snapshot-assisted Raft replication. The standalone server supports concurrent readers and one writer. The separate fixed three-member cluster supports a narrower SQL subset and durable retry receipts.
+
+[Four-minute demonstration](docs/DEMONSTRATION.md) · [Benchmark results](docs/PORTFOLIO_BENCHMARKS.md) · [Engineering report](docs/FINAL_ENGINEERING_REPORT.md)
 
 ## Build and test
 
-Use CMake 3.24 or later and a C++20 compiler on macOS or Linux.
+Use CMake 3.24 or later, a C++20 compiler and Python 3.10+ on macOS or Linux.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure --no-tests=error
+python3 studio/demo.py --server build/stratadb_server
+```
+
+Open [Studio](http://127.0.0.1:7410) and run the query below. It returns Monitor and 12. Choose **Explain analyze** to inspect the actual index access and projection. The demo uses a temporary database. Stop it with Ctrl+C.
+
+```sql
+SELECT item, quantity FROM inventory WHERE id = 2
 ```
 
 The storage, buffer, and index tests run directly through CTest on a clean machine. When GoogleTest is installed, CMake registers the same cases with GoogleTest. Pass `-DSTRATADB_FETCH_GTEST=ON` to download the pinned GoogleTest release, as CI does. Pass `-DSTRATADB_SANITIZERS=ON` in a separate build directory to enable AddressSanitizer and UndefinedBehaviorSanitizer.
@@ -55,11 +66,30 @@ Use `./build/stratadb_sql school.sdb` with SQL on standard input. The relational
 
 Use `./build/stratadb_server school.sdb 8818` and connect with `./build/stratadb_remote 8818`. The Python client supports typed parameters and streaming rows. See the [network protocol and SDK examples](docs/NETWORK_PROTOCOL.md).
 
-## Scope
+For a new standalone server on port 8818, run the following with the [Python SDK](sdk/python/README.md) installed.
+
+```python
+from stratadb import connect
+
+with connect(port=8818) as db:
+    db.execute("CREATE TABLE parts (id BIGINT PRIMARY KEY, name VARCHAR(64))")
+    db.execute("INSERT INTO parts VALUES (?, ?)", (7, "Lens"))
+    print(db.query("SELECT name FROM parts WHERE id = ?", (7,)))
+    index = db.execute("SHOW INDEXES FROM parts").rows[0][0]
+    print(db.inspect("tree", index=index))
+    print(db.inspect("frames", limit=4))
+```
+
+## Measurements and scope
+
+The local Release benchmark returned the same five rows in 57.82 µs with an index range and 3,631.57 µs with a forced scan. Those are medians of three 101-query trials on 6,000 rows. The [full evaluation](docs/PORTFOLIO_BENCHMARKS.md) includes memory, latency, replication, runtime overhead and raw evidence.
+
+This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. Browser and container runtime verification remain pending. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
+
 
 Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. An experimental three-process replica cluster runs a fixed set of logical writes over loopback. The standalone server still provides the full existing SQL interface.
 
-- [Architecture and roadmap](ARCHITECTURE.md)
+- [Architecture and verification](ARCHITECTURE.md)
 - [Storage API and verification](docs/STORAGE_ENGINE.md)
 - [Binary page and record format](docs/PAGE_FORMAT.md)
 - [Buffer pool and B+ Tree](docs/BUFFER_AND_INDEX.md)

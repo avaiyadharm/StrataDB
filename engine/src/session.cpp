@@ -3,6 +3,7 @@
 #include "session_scheduler.hpp"
 
 #include <atomic>
+#include <exception>
 #include <mutex>
 
 namespace stratadb::relational {
@@ -17,7 +18,15 @@ struct Session::State {
         if (timeout < std::chrono::milliseconds::zero() || timeout > std::chrono::hours(24)) {
             throw std::invalid_argument("Session timeout must be between zero and 24 hours");
         }
+        database.scheduler().open(id);
     }
+
+    ~State() { unregister(); }
+    void unregister() {
+        if (!removed) database.scheduler().mark(id, "closed");
+        removed = true;
+    }
+    bool removed = false;
 
     void require_open() const {
         if (kind == SessionTransaction::closed || stop.stop_requested()) {
@@ -28,12 +37,19 @@ struct Session::State {
     void begin(bool read_only) {
         require_open();
         if (lease) throw std::logic_error("Session already has a transaction");
-        auto admitted = database.scheduler().acquire(read_only, timeout, stop.get_token());
-        if (read_only) database.open_read_transaction();
-        else database.begin();
+        const auto tx = next_transaction++;
+        auto admitted = database.scheduler().acquire(id, tx, read_only, timeout, stop.get_token());
+        try {
+            if (read_only) database.open_read_transaction();
+            else database.begin();
+        } catch (...) {
+            database.scheduler().mark(id, "failed");
+            throw;
+        }
+        database.scheduler().mark(id, "started");
         lease.emplace(std::move(admitted));
         kind = read_only ? SessionTransaction::read_only : SessionTransaction::write;
-        transaction = next_transaction++;
+        transaction = tx;
     }
 
     void release() {
@@ -44,15 +60,18 @@ struct Session::State {
 
     void finish(bool commit) {
         if (!lease) throw std::logic_error("Session has no active transaction");
+        if (commit) database.scheduler().mark(id, "committing");
         try {
             if (kind == SessionTransaction::read_only) database.close_read_transaction();
             else if (commit) database.commit();
             else database.rollback();
         } catch (...) {
+            database.scheduler().mark(id, "failed");
             release();
             kind = SessionTransaction::closed;
             throw;
         }
+        database.scheduler().mark(id, commit ? "committed" : "rolled_back");
         release();
     }
 
@@ -63,13 +82,29 @@ struct Session::State {
             try {
                 database.abort_statement();
             } catch (...) {
+                database.scheduler().mark(id, "failed");
                 release();
                 kind = SessionTransaction::closed;
                 throw;
             }
+            database.scheduler().mark(id, "rolled_back");
             release();
         }
     }
+
+    struct Statement {
+        State& state;
+        SessionScheduler::Lease lease;
+        Statement(State& s, bool read)
+            : state(s), lease(s.database.scheduler().acquire(s.id, next_transaction++, read,
+                                                            s.timeout, s.stop.get_token())) {
+            state.database.scheduler().mark(state.id, "started");
+        }
+        ~Statement() {
+            state.database.scheduler().mark(state.id, std::uncaught_exceptions() ?
+                (state.stop.stop_requested() ? "cancelled" : "failed") : "statement_complete");
+        }
+    };
 
     Database database;
     std::chrono::milliseconds timeout;
@@ -107,7 +142,7 @@ SqlResult Session::execute(std::string_view sql, bool force_scan, std::span<cons
     }
     const bool read = mode == SqlMode::read;
     if (!state_->lease) {
-        const auto lease = state_->database.scheduler().acquire(read, state_->timeout, state_->stop.get_token());
+        State::Statement statement(*state_, read);
         return execute_sql(state_->database, sql, force_scan, parameters, state_->stop.get_token());
     }
     try {
@@ -128,7 +163,7 @@ void Session::stream(std::string_view sql,
     state_->require_open();
     const auto stop = state_->stop.get_token();
     if (!state_->lease) {
-        const auto lease = state_->database.scheduler().acquire(true, state_->timeout, stop);
+        State::Statement statement(*state_, true);
         stream_sql(state_->database, sql, columns, rows, force_scan, stop, parameters);
         return;
     }
@@ -162,11 +197,12 @@ void Session::close() {
     std::lock_guard lock(state_->mutex);
     if (state_->lease) state_->finish(false);
     state_->kind = SessionTransaction::closed;
+    state_->unregister();
 }
 
-void Session::cancel() { close(); }
+void Session::cancel() { request_cancel(); close(); }
 
-void Session::request_cancel() noexcept { state_->stop.request_stop(); }
+void Session::request_cancel() noexcept { if (state_->stop.request_stop()) state_->database.scheduler().mark(state_->id, "cancel_requested"); }
 
 std::uint64_t Session::id() const noexcept { return state_->id; }
 

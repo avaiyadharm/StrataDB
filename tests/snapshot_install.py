@@ -19,7 +19,7 @@ def control(node, command):
     return node.get().split()
 
 
-def main(executable, crash=False):
+def main(executable, crash=False, cancel=False):
     peers = ports()
     clients = ports(socket.SOCK_STREAM)
     while set(peers) & set(clients):
@@ -58,40 +58,91 @@ def main(executable, crash=False):
             index = write(primary, "insert", insert)
             state = primary.directory / "state.raft"
             before = state.stat().st_size
+            compact_start = time.monotonic()
             assert control(primary, "compact") == ["COMPACTED", str(index)]
+            compact_ms = (time.monotonic() - compact_start) * 1000
             after = state.stat().st_size
             assert after < before
             suffix = write(primary, "suffix", "INSERT INTO items VALUES (2, 45)")
-            # Crash once on either side of the single authoritative state-file publication.
-            for point in (("before_publish", "after_publish") if crash else ()):
-                os.environ["STRATADB_TEST_INSTALL_CRASH"] = point
+            if cancel:
+                os.environ["STRATADB_TEST_PAUSE_RECEIVER"] = "1"
                 try:
                     start(offline)
                 finally:
-                    del os.environ["STRATADB_TEST_INSTALL_CRASH"]
-                assert nodes[offline].process.wait(timeout=8) == 89
+                    del os.environ["STRATADB_TEST_PAUSE_RECEIVER"]
+                endpoint = endpoints[offline - 1]
+                wait_for(lambda: client.snapshots(endpoint)["received"] > 0)
+                previous = next(nodes[offline].directory.glob(".receive-*"))
+                assert control(primary, "compact") == ["COMPACTED", str(suffix)]
+                wait_for(lambda: client.snapshots(endpoints[primary.node-1])["index"] == suffix)
+                wait_for(lambda: client.snapshots(endpoint)["received"] > 0)
+                wait_for(lambda: not previous.exists())
+                assert client.snapshots(endpoint)["received"] and client.snapshots(endpoint)["installed"] == 0
+                old_term = primary.status()[1]
+                stop(primary.node)
+                successor = wait_for(lambda: leader(nodes))
+                assert successor.status()[1] > old_term
+                wait_for(lambda: client.snapshots(endpoint)["expected"] == 0)
+                wait_for(lambda: nodes[offline].status()[3] >= suffix)
+                assert not list(nodes[offline].directory.glob(".receive-*"))
+                assert rows(offline) == ((1, 23), (2, 45))
+                assert client.snapshots(endpoint)["installed"] == 0
+                return
+            # Crash once on either side of the single authoritative state-file publication.
+            if crash:
+                decoy = Path(directory) / str(offline) / "generation-ABC123"
+                decoy.mkdir()
+                (decoy / "replica.sdb").write_bytes(b"unrelated")
+            for point in (("staging", "generation", "archive", "metadata", "before_publish", "after_publish",
+                           "cleanup", "suffix_wal", "suffix_page", "after_suffix") if crash else ()):
+                full = point in ("staging", "generation", "archive", "metadata", "suffix_wal")
+                variable = "STRATADB_TEST_INSTALL_FULL" if full else "STRATADB_TEST_INSTALL_CRASH"
+                os.environ[variable] = point
+                try:
+                    if point == "cleanup":
+                        nodes[offline] = Replica(executable, Path(directory), offline, peers, clients[offline - 1], UUID)
+                    else:
+                        start(offline)
+                finally:
+                    del os.environ[variable]
+                assert nodes[offline].process.wait(timeout=8) == (1 if full else 89), point
+                if full:
+                    assert point in (nodes[offline].directory / "stderr.log").read_text()
                 stop(offline)
                 state_bytes = (Path(directory) / str(offline) / "state.raft").read_bytes()
-                assert (b"generation-" in state_bytes) == (point == "after_publish")
+                assert (b"generation-" in state_bytes) == (point in ("after_publish", "cleanup", "suffix_wal", "suffix_page", "after_suffix"))
             started = time.monotonic()
             start(offline)
             wait_for(lambda: nodes[offline].status()[3] >= suffix)
             elapsed = time.monotonic() - started
+            if not crash and os.getenv("STRATADB_TEST_INSTALL_TIMING"):
+                print((nodes[offline].directory / "stderr.log").read_text().strip())
             assert control(nodes[offline], "boundary") == ["BOUNDARY", str(index), "1", "0" if crash else "1"]
             assert rows(offline) == ((1, 23), (2, 45))
-            print(f"state_bytes={before}->{after} restart_to_suffix_ms={elapsed * 1000:.2f}")
+            if crash:
+                assert (decoy / "replica.sdb").read_bytes() == b"unrelated"
+                assert len(list(nodes[offline].directory.glob("generation-*/.candidate"))) == 1
+            total = sum(p.stat().st_size for p in Path(directory).rglob("*") if p.suffix in (".sdb", ".raftsnap"))
+            print(f"crash={crash} retained_db_snapshot_bytes={total} compact_ms={compact_ms:.2f} state_bytes={before}->{after} restart_to_suffix_ms={elapsed * 1000:.2f}")
             stop(offline)
             start(offline)
             assert rows(offline) == ((1, 23), (2, 45))
             wait_for(lambda: nodes[offline].status()[3] >= suffix)
             if not crash:
                 stop(offline)
+                assert len(list(primary.directory.glob("snapshot-*.raftsnap"))) == 1
+                exported = write(primary, "export", "UPDATE items SET amount = 23 WHERE id = 1")
+                assert control(primary, "snapshot")[0] == "SNAPSHOT"
+                assert control(primary, "compact") == ["COMPACTED", str(exported)]
+                archive = primary.directory / f"snapshot-{exported}.raftsnap"
+                saved = archive.read_bytes()
                 newer = write(primary, "repeat", "UPDATE items SET amount = 23 WHERE id = 1")
                 assert control(primary, "compact") == ["COMPACTED", str(newer)]
                 start(offline)
                 wait_for(lambda: nodes[offline].status()[3] >= newer)
                 assert len(list(nodes[offline].directory.glob("generation-*/replica.sdb"))) == 1
-                assert len(list(primary.directory.glob("snapshot-*.raftsnap"))) == 1
+                assert len(list(primary.directory.glob("snapshot-*.raftsnap"))) == 2
+                assert archive.read_bytes() == saved
                 assert rows(offline) == ((1, 23), (2, 45))
             stop(primary.node)
             successor = wait_for(lambda: leader(nodes))
@@ -108,5 +159,8 @@ def main(executable, crash=False):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
-    main(sys.argv[1], crash=True)
+    if sys.argv[2:] == ["cancel"]:
+        main(sys.argv[1], cancel=True)
+    else:
+        main(sys.argv[1])
+        main(sys.argv[1], crash=True)

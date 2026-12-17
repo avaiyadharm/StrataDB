@@ -11,3 +11,11 @@
 **/*.pem
 **/build
 **/*.egg-info
+**/credentials
+**/.env*
+**/*.wal*
+**/*.raftsnap
+**/state.raft*
+**/.candidate
+**/.owned-*
+**/.receive-*

@@ -17,7 +17,7 @@
       <button data-view="engine"><span aria-hidden="true">▦</span> Engine</button>
       <button data-view="cluster"><span aria-hidden="true">◈</span> Replicas</button>
     </nav>
-    <div class="mode"><span class="subtle">Connection</span><strong id="connection">Checking SQL server</strong></div>
+    <div class="mode"><span class="subtle">Connection</span><strong id="connection" aria-live="polite">Checking SQL server</strong></div>
   </aside>
   <main>
     <header class="bar"><span>Workspace <span aria-hidden="true">/</span> <strong id="breadcrumb">Query</strong></span><span class="mode-label">Local workspace</span></header>
@@ -28,7 +28,7 @@
         <textarea id="sql" rows="7" spellcheck="false" placeholder="SELECT * FROM table_name LIMIT 25"></textarea>
         <div class="actions"><button class="primary" type="submit" value="query">Run query</button><button type="submit" value="plan">Explain</button><button type="submit" value="analyze">Explain analyze</button><span class="shortcut">⌘ / Ctrl + Enter</span></div>
       </form>
-      <section class="panel results"><div class="panel-heading spread">Results <span id="query-status" aria-live="polite">Ready</span></div><div id="results" class="result-content subtle">Query results and plans appear here.</div></section>
+      <section class="panel results"><div class="panel-heading spread">Results <span id="query-status" aria-live="polite">Ready</span></div><div id="results" aria-live="polite" class="result-content subtle">Query results and plans appear here.</div></section>
     </section>
     <section id="engine-view" class="workspace" hidden>
       <div class="title"><div><h1>Engine inspector</h1><p>Standalone database · current state</p></div></div>
@@ -37,9 +37,11 @@
           <label>Inspect<select id="engine-kind">
             <option value="pages">Physical pages</option><option value="frames">Buffer frames</option>
             <option value="buffer">Buffer counters</option><option value="tree">B+ Tree</option>
+            <option value="slots">Heap slots</option><option value="sessions">Live sessions</option>
+            <option value="transactions">Transaction history</option><option value="recovery">Startup recovery</option>
             <option value="redo">Redo history</option><option value="scheduler">Session admission</option>
           </select></label>
-          <label id="engine-index-label" hidden>Index name<input id="engine-index" maxlength="128" placeholder="Name from Catalog"></label>
+          <label id="engine-index-label" hidden><span id="engine-label">Index name</span><input id="engine-index" maxlength="128" placeholder="Name from Catalog"></label>
           <button class="primary">Refresh</button>
         </form>
         <div class="result-content" id="engine-data" aria-live="polite"></div>
@@ -54,7 +56,7 @@
     </section>
     <section id="cluster-view" class="workspace" hidden>
       <div class="title"><div><h1>Replicas</h1><p>Inspect live roles, application progress, and replicated rows.</p></div><button id="cluster-refresh">Refresh</button></div>
-      <div id="nodes" class="nodes" aria-live="polite"></div>
+      <div id="nodes" aria-live="polite" class="nodes" aria-live="polite"></div>
       <section class="panel">
         <div class="panel-heading">Read replicated data</div>
         <form id="replica-form" class="actions read-form"><label>Node <select id="replica-port" required></select></label>

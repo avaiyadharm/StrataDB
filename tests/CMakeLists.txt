@@ -88,6 +88,10 @@ foreach(test convergence recovery batch_recovery snapshot)
 endforeach()
 
 if(Python3_Interpreter_FOUND)
+    add_test(NAME replication.cancel
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/snapshot_install.py"
+            $<TARGET_FILE:stratadb_replica> cancel)
+    set_tests_properties(replication.cancel PROPERTIES TIMEOUT 45)
     add_test(NAME replication.install
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/snapshot_install.py"
             $<TARGET_FILE:stratadb_replica>)
@@ -114,4 +118,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME studio.startup
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_startup.py")
     set_tests_properties(studio.startup PROPERTIES TIMEOUT 30)
+endif()
+
+if(Python3_Interpreter_FOUND)
+    foreach(view scheduler tree replay)
+        add_test(NAME inspection.${view}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime_inspection.py"
+                $<TARGET_FILE:stratadb_server> ${view})
+        set_tests_properties(inspection.${view} PROPERTIES TIMEOUT 120)
+    endforeach()
 endif()

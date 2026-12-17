@@ -283,14 +283,14 @@ class Connection:
 
     def inspect(self, view, *, index="", offset=0, limit=32):
         """Return one bounded page of native engine metadata."""
-        if view not in ("pages", "frames", "buffer", "tree", "scheduler", "redo"):
+        if view not in ("pages", "frames", "buffer", "tree", "scheduler", "redo", "transactions", "sessions", "slots", "recovery"):
             raise ValueError("Unknown inspection view")
         if type(offset) is not int or not 0 <= offset <= 0xffffffff:
             raise ValueError("Invalid inspection offset")
         if type(limit) is not int or not 1 <= limit <= 64:
             raise ValueError("Inspection limit must be between 1 and 64")
-        if not isinstance(index, str) or len(index.encode()) > 128 or (view == "tree") != bool(index):
-            raise ValueError("Specify an index only for tree inspection")
+        if not isinstance(index, str) or len(index.encode()) > 128 or (view in ("slots", "tree")) != bool(index):
+            raise ValueError("Specify a tree name or heap page identifier for the corresponding view")
         if view == "tree" and offset >= 256:
             raise ValueError("Topology preview is limited to 256 nodes")
         result = self._collect(4, view, (index, offset, limit))

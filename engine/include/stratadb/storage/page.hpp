@@ -63,6 +63,7 @@ public:
     std::span<const std::byte> index_payload() const;
     void set_index_payload(std::span<const std::byte> payload);
 
+    std::size_t payload_offset(SlotId slot) const;
     SlotState state(SlotId slot) const;
     RecordId target(SlotId slot) const;
     // The returned span borrows this page until it is mutated or destroyed.

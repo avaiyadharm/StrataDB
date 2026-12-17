@@ -69,7 +69,7 @@ The SDK opens a separate request for each read or batch. Quorum is the default f
 from stratadb import connect
 
 with connect(port=7432) as db:
-    for view in ("scheduler", "redo", "buffer", "frames", "pages"):
+    for view in ("scheduler", "sessions", "transactions", "redo", "recovery", "buffer", "frames", "pages"):
         print(view, db.inspect(view, offset=0, limit=16))
     for (table,) in db.query("SHOW TABLES"):
         for index in db.query(f"SHOW INDEXES FROM {table}"):

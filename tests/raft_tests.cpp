@@ -370,6 +370,22 @@ void compaction() {
     leader.receive({3, 1, 7, AppendReply{base + 1, base + 2, 0, true}}, 1103);
     require(leader.committed() == base + 2);
 
+    // A delayed reply must not move a former leader's progress or publish its old image.
+    {
+        auto copy = storage;
+        Node receiver({1, voters}, copy, 0, 42, {}, verify);
+        require(receiver.snapshot_contact(2, 8, 1));
+        require(receiver.snapshot_contact(3, 9, 2));
+        require(!receiver.snapshot_contact(2, 8, 3));
+        rejects([&] { receiver.install(2, 8, {base + 3, 8, 8192, 22}, "generation-ABC123"); });
+        require(copy.state.snapshot == boundary);
+    }
+    auto before = storage;
+    leader.receive({3, 1, 8, Vote{base + 2, 7}}, 1104);
+    require(!leader.snapshot_required(2));
+    leader.probe_installed(2, 7, boundary);
+    require(leader.role() == Role::follower && !leader.snapshot_required(2));
+    storage.state = before.state;
     const SnapshotBoundary latest{base + 2, 7, 8192, 19};
     Node failing({1, voters}, storage, 0, 23, {}, [&](const SnapshotBoundary& actual) {
         require(actual == boundary || actual == latest);

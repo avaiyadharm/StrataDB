@@ -168,6 +168,13 @@ def check(port):
     assert request("/api/inspect?view=frames")[1]["rows"][0]["frame"] == 0
     assert request("/api/inspect?view=buffer")[1]["rows"][0]["hits"] > 0
     assert request("/api/inspect?view=scheduler")[1]["rows"][0]["writer"] is False
+    assert request("/api/inspect?view=sessions")[1]["rows"]
+    assert request("/api/inspect?view=recovery")[1]["rows"] == []
+    assert "opened" in {e["event"] for e in request("/api/inspect?view=transactions")[1]["rows"]}
+    heap = next(page for page in pages if page["type"] == "heap" and page["live"])
+    slots = request("/api/inspect?view=slots&index=" + str(heap["page"]))[1]["rows"]
+    assert slots[0]["directory_offset"] == 32
+    assert request("/api/inspect?view=slots&index=0")[0] == 400
     events = request("/api/inspect?view=redo")[1]["rows"]
     assert [e["event"] for e in events[:4]] == [
         "checkpoint_complete", "after_data_sync", "after_wal_publish", "before_wal_write"]

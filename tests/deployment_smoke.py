@@ -1,5 +1,7 @@
 """Run the deployment supervisor with disposable native databases and TLS material."""
 import os
+import base64
+import json
 from pathlib import Path
 import secrets
 import ssl
@@ -7,12 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import uuid
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk/python/src"))
-from stratadb import connect, connect_cluster
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
@@ -20,7 +19,17 @@ with tempfile.TemporaryDirectory() as directory:
                     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-keyout", str(root / "key.pem"), "-out", str(root / "cert.pem")],
                    stderr=subprocess.DEVNULL, check=True)
-    (root / "credentials").write_text("studio:" + secrets.token_hex(24))
+    credentials = root / "credentials"
+    for invalid in (None, "studio:short"):
+        if invalid:
+            credentials.write_text(invalid)
+        rejected = subprocess.run([sys.executable, "studio/server.py", "--container", "--port", "0",
+                                   "--credentials", str(credentials), "--tls-cert", str(root / "cert.pem"),
+                                   "--tls-key", str(root / "key.pem")], capture_output=True, timeout=5)
+        assert rejected.returncode != 0 and not rejected.stdout
+    credentials.write_text("studio:" + secrets.token_hex(24))
+    credentials.chmod(0o600)
+    auth = "Basic " + base64.b64encode(credentials.read_bytes()).decode()
     env = dict(os.environ, STRATADB_DATA=directory, STRATADB_SECRETS=directory,
                STRATADB_CONTAINER="0", STRATADB_CLUSTER_ID=str(uuid.uuid4()),
                PATH=str(Path(sys.argv[1]).resolve()) + os.pathsep + os.environ["PATH"])
@@ -38,16 +47,18 @@ with tempfile.TemporaryDirectory() as directory:
                 assert time.monotonic() < deadline, probe.stderr
                 time.sleep(0.3)
             assert process.poll() is None
-            endpoints = [("127.0.0.1", port) for port in (18431, 18432, 18433)]
-            with connect_cluster(endpoints) as cluster:
-                for endpoint in endpoints:
-                    position = cluster.snapshots(endpoint)
-                    assert position["index"] == 0 and len(position["sending"]) == 3
-            with connect(port=7432) as db:
-                if not attempt:
-                    db.execute("CREATE TABLE durable (id BIGINT PRIMARY KEY)")
-                    db.execute("INSERT INTO durable VALUES (42)")
-                assert db.query("SELECT id FROM durable") == [(42,)]
+            subprocess.run([sys.executable, "tests/deployment_probe.py", "check" if attempt else "seed",
+                            "cluster"], check=True, timeout=30)
+            try:
+                urlopen("https://127.0.0.1:7410/api/telemetry", timeout=4)
+            except URLError as error:
+                assert isinstance(error.reason, ssl.SSLCertVerificationError)
+            else:
+                raise AssertionError("Untrusted certificate accepted")
+            req = Request("https://127.0.0.1:7410/api/query", b'{"sql":"SELECT * FROM durable"}',
+                          {"Content-Type": "application/json", "Authorization": auth})
+            with urlopen(req, context=context, timeout=5) as response:
+                assert json.load(response)["rows"] == [[42]]
             for headers in ({}, {"Authorization": "Basic invalid"}):
                 try:
                     urlopen(Request("https://127.0.0.1:7410/api/telemetry", headers=headers),

@@ -27,7 +27,15 @@ def run(executable, port):
                 for key, label, count in [(1, "Keyboard", 20), (2, "Monitor", 12), (3, "USB-C cable", 42),
                                           (4, "Notebook", 7), (5, "Mouse", 24), (6, "Desk lamp", 6)]:
                     db.execute("INSERT INTO inventory VALUES (?, ?, ?)", (key, label, count))
+                db.execute("CREATE TABLE categories (id BIGINT PRIMARY KEY, category VARCHAR(32))")
+                for key, category in enumerate(["Input", "Display", "Cable", "Office", "Input", "Office"], 1):
+                    db.execute("INSERT INTO categories VALUES (?, ?)", (key, category))
                 db.commit()
+                db.execute("ANALYZE inventory")
+                db.begin()
+                db.execute("UPDATE inventory SET quantity = 0 WHERE id = 2")
+                db.rollback()
+                assert db.query("SELECT quantity FROM inventory WHERE id = 2") == [(12,)]
             with StudioServer(port, sql_port, []) as studio:
                 print(studio.origin, flush=True)
                 print("Disposable inventory demo · try SELECT * FROM inventory", flush=True)

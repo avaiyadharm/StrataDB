@@ -96,3 +96,10 @@ pre { font: 12px/1.65 var(--mono); color: #c3e0d7; white-space: pre-wrap; overfl
 .engine-grid code { color: var(--muted); font: 11px var(--mono); }
 .engine-detail { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 16px; background: var(--base); font: 12px/1.8 var(--mono); }
 #engine-pager { justify-content: flex-end; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#engine-data .actions { flex-wrap: wrap; }
+#engine-data .actions:empty { display: none; }
+#engine-data > p { padding: 0 16px; }
+@media (max-width: 680px) {
+  .rail .mode { display: flex; padding-top: 8px; gap: 8px; }
+}

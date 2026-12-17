@@ -12,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -261,6 +262,11 @@ void FileStorage::save(const Membership& membership, const PersistentState& stat
         done += static_cast<std::size_t>(n);
     }
     sync_file(fd.fd);
+#ifdef STRATADB_INSTALL_TESTS
+    const char* full = std::getenv("STRATADB_TEST_INSTALL_FULL");
+    if (!state.generation.empty() && full && std::string_view(full) == "metadata")
+        throw std::system_error(ENOSPC, std::generic_category(), "metadata");
+#endif
     if (::rename(pending.path.c_str(), file_.c_str()) != 0) fail("publish Raft state");
     pending.path.clear();
     sync_file(directory.fd);

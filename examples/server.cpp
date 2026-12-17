@@ -4,6 +4,8 @@
 #include "stratadb/storage/disk_manager.hpp"
 
 #include <array>
+#include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -52,7 +54,29 @@ class RedoHistory final : public storage::DiskIo {
     std::uint64_t sequence_ = 0;
     const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 public:
+    Database::Inspection recovery{{"event", "bytes", "pages", "elapsed_us"}, {}};
+    std::chrono::steady_clock::time_point recovery_start{};
+    void recovery_event(std::string_view event, std::uint64_t bytes, std::uint64_t pages) override {
+        const auto now = std::chrono::steady_clock::now();
+        if (event == "started") recovery_start = now;
+        if (event == "failed" || event == "corruption")
+            std::cerr << "Startup recovery " << event << std::endl;
+        recovery.rows.push_back({std::string(event), static_cast<std::int64_t>(bytes),
+            static_cast<std::int64_t>(pages),
+            std::chrono::duration_cast<std::chrono::microseconds>(now - recovery_start).count()});
+    }
+    Database::Inspection replay(std::uint32_t offset, std::uint32_t limit) const {
+        Database::Inspection out{recovery.columns, {}};
+        for (std::size_t i = offset; i < recovery.rows.size() && out.rows.size() < limit; ++i)
+            out.rows.push_back(recovery.rows[i]);
+        return out;
+    }
     void transaction_event(std::string_view event) override {
+#ifdef STRATADB_RECOVERY_TESTS
+        const auto point = std::getenv("STRATADB_TEST_REDO_CRASH");
+        if (point && event == point && (event == "after_wal_publish" || event == "after_data_page"))
+            ::_exit(87);
+#endif
         // Keep only static engine labels. Never retain caller buffers or SQL.
         for (const auto label : {"before_wal_write", "after_wal_publish", "after_data_sync",
                                  "redo_replay_begin", "redo_replay_complete", "checkpoint_complete"}) {
@@ -170,7 +194,8 @@ void serve(Database& database, int fd, Telemetry& telemetry) {
                 }
                 const auto first = static_cast<std::uint32_t>(offset);
                 const auto count = static_cast<std::uint32_t>(limit);
-                auto result = view == "redo" ? telemetry.history->inspect(first, count) :
+                auto result = view == "recovery" ? telemetry.history->replay(first, count) :
+                    view == "redo" ? telemetry.history->inspect(first, count) :
                     database.inspect(view, std::get<std::string>(args[0]), first, count);
                 send_columns(result.columns);
                 for (auto& row : result.rows) send_row(std::move(row));

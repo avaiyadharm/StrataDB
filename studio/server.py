@@ -141,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, payload)
 
     def read_api(self, path, params):
+        if path == "/api/samples":
+            return {"queries": getattr(self.server, "samples", {})}
         if path == "/api/inspect":
             if set(params) - {"view", "index", "offset"} or any(len(v) != 1 for v in params.values()):
                 raise ValueError("Invalid inspection parameters")

@@ -37,4 +37,6 @@ The expected row is Monitor with quantity 12. Under **Engine**, choose B+ Tree a
 
 Use **Session admission** to observe admitted readers, an exclusive writer and queue depth. **Redo history** shows the latest server-local write, publication, sync and checkpoint events. Empty history is valid after a clean restart. **Replicas** requires configured replica endpoints. Its snapshot fields are separate from the standalone database. For a three-member run see [local deployment](LOCAL_DEPLOYMENT.md).
 
+Run `make demo` for the warehouse sample selector. Ordinary gateways return an empty sample list. Click an index in Catalog to open its root. The [walkthrough](DEMONSTRATION.md) includes captured pages, plans, recovery and cluster views.
+
 For browser verification use `python3 tests/studio_browser.py build/stratadb_server`. Set `CHROME` to an executable path if Chrome is outside the test's search paths. The test creates a fresh profile, starts a disposable SQL server and checks a result, plan selection, catalog and a real metadata page. Capture the query, plan, tree, buffer and cluster screens only after verifying the session against live data.

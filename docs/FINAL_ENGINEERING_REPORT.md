@@ -1,114 +1,81 @@
-# StrataDB engineering release assessment
+# StrataDB release assessment
 
-**Not ready because essential verification remains incomplete.** The native engine, Python SDK and host deployment passed local checks. A working Chrome session, actual container execution and corresponding hosted CI are still required for the intended release. No screenshots or video have been produced.
+**Ready for a local engineering demonstration.** Full release verification remains open. The work here is based on `89f3642fdc5959b4a78ce198c4a2b699ec3718d6` on main. The starting checkout was clean. These changes are local. No commit, push, tag or publication was made.
 
-Base and ending HEAD are `129725faaf45d2bbd666ff7c9915442e0c642bf6` on main. The initial checkout was clean. All changes are local and unstaged. No push, tag, deployment or publication occurred.
+## Change scope
 
-## Changes and evidence
+The starting revision already includes session and transaction history, startup redo metrics, bounded native tree and frame inspection, snapshot cancellation and conservative generation cleanup. This pass preserved the writer policy, redo protocol, on-disk format and replicated state machine. The original 52 tests remain.
 
-- Added 128-entry transaction history, bounded session snapshots, queue and timing information, startup recovery metrics and SDK views. Statement completion and explicit transaction commitment are separate events.
-- Added validated subtree paths and truncation flags, heap slot offsets, free-space boundaries, frame eligibility, Studio navigation, connection refresh and round-trip timing. The plan remains the ordered sequence exposed by the engine.
-- Changed automatic retention to require ownership evidence. A deliberately exported archive remains intact across later compactions. Startup can reclaim verified unchanged candidate images. It leaves partial, unmarked or uncertain files for offline review.
-- Expanded the three-process fixtures for interrupted staging, archive and metadata publication, cancellation, member restart, interrupted cleanup and redo during the first suffix application. Test-only fault hooks are excluded from the deployment build. No change to the single-writer scheduler policy or commit protocol was required.
+The warehouse fixture seeds indexed inventory, collects statistics and checks rollback. The new `studio.warehouse` test verifies exact results and execution paths for lookup, range, aggregation over a hash join and a sequential scan. It also requires a branch root. All four Storage jobs require registration. Studio exposes sample queries only in warehouse mode. Catalog navigation opens an index directly. The narrow layout keeps controls and plan details within the viewport.
 
-| Final local run | Result | Wall time |
+## Local evidence
+
+Intel macOS, Apple Clang 21, Python 3.13.2. Local builds used the dependency-free CTest runner. Hosted Storage continues to fetch checksum-pinned GoogleTest.
+
+| Check | Result | CTest wall time |
 | --- | ---: | ---: |
-| Debug | 52/52 | 49.49 s |
-| Release | 52/52 | 29.86 s |
-| Debug with AddressSanitizer and UndefinedBehaviorSanitizer | 52/52 | 108.98 s |
-| Targeted ThreadSanitizer ownership, admission and live inspection | 3/3 | 4.29 s |
-| Disposable Release source copy | 52/52 | 37.00 s |
+| Debug | 53/53 | 52.85 s |
+| Release | 53/53 | 31.48 s |
+| Debug with ASan and UBSan | 53/53 | 114.32 s |
+| Targeted ThreadSanitizer admission, ownership and scheduler inspection | 3/3 | 4.09 s |
+| Fresh source-only Release copy | 53/53 | 37.11 s |
 
-The existing 48 tests remain. The four new CTest entries are inspection.scheduler, inspection.tree, inspection.replay and replication.cancel. Recovery tests reopened twice after forced termination, checked indexed rows, confirmed replay once and verified the second open needed no replay. Replica fixtures confirmed convergence and receipt retries across failover. Simulated ENOSPC and process exits cannot establish resilience to every storage device failure. [Verification commands and limits](RELEASE_CHECKLIST.md) document the tested boundary.
+The fresh copy included tracked and unignored new source files with no existing build products. It passed `make test dataset JOBS=3`. A wheel built offline installed into a fresh virtual environment and passed the isolated SDK smoke test. `make https` verified credential and certificate rejection, authenticated native SQL, election and replicated persistence across restart. `make demo PORT=0` served all four sample queries and an HTTP count of 2,048.
 
-## Reproduction
+Connected Chrome exercised the two live environments in the [recording guide](DEMONSTRATION.md). Checks included keyboard submission, malformed and disallowed SQL, empty and truncated results, exact signed 64-bit maximum, plan selection, slots, frame eligibility, scheduler history, large tree navigation, two replayed pages, three replica roles, compacted state, a replicated read and standalone disconnect. At a 390 × 844 viewport, the document width fell from 561 to 375 CSS pixels for 375 available pixels after the layout fix. The gallery contains 14 captures.
 
-From the repository root with CMake 3.24+, C++20 and Python 3.10+ installed, run the following commands. The clean verification used a temporary copy of files listed by `git ls-files -co --exclude-standard`, preserving the SDK compatibility symlink and excluding existing build trees. It used the local CTest runner. The optional inspection benchmark target was subsequently exercised in the main Release build.
+## Reproduction and remaining gates
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build --parallel 4
-UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build --output-on-failure --no-tests=error
-python3 studio/demo.py --server build/stratadb_server --port 7410
-```
+- Use `make test`, `make debug`, `make sanitize`, `make tsan`, `make dataset` and `make https`. See [verification commands](RELEASE_CHECKLIST.md) for the existing local build directories.
+- Run `make browser` with Chrome and Python Playwright installed. The isolated Chrome process aborted with SIGABRT during macOS application registration before a DOM appeared. Python Playwright was unavailable locally. The connected walkthrough establishes separate evidence. Interactive HTTPS login still needs a browser check.
+- Run `make docker` with access to the Docker daemon. Compose configuration and shell syntax passed. Access to the Docker Desktop socket was denied and workspace policy rejected elevation for a version check. Image execution, UID 10001 access to private mounts, published ports and persistence in both container modes remain unverified. Follow [deployment instructions](LOCAL_DEPLOYMENT.md).
+- After explicit authorization, verify Storage and Runtime jobs against the exact published revision. Record the video from the live fixtures. Do not infer hosted success from local results.
 
-Open http://127.0.0.1:7410 and follow the [demonstration guide](DEMONSTRATION.md). The verified lookup returned Monitor and 12. The grouped hash join returned Cable 42, Display 12, Input 44 and Office 13. Stop the temporary demo before running the deployment smoke test on the same port.
+## Measurements
 
-The offline SDK check used preinstalled setuptools and wheel tooling. Run the following in an isolated source copy.
+The [benchmark report](PORTFOLIO_BENCHMARKS.md) preserves earlier raw measurements including 57.82 µs indexed range versus 3,631.57 µs forced scan on 6,000 rows, and 3.99× higher throughput in a 60-row local four-row batch experiment. The fresh SDK recheck yielded a median of 186.77 µs for typed lookups. Its variability leaves the cause of earlier latency changes unresolved.
 
-```sh
-python3 -m pip wheel --no-deps --no-index --no-build-isolation -w wheels ./sdk/python
-python3 -m venv .venv
-.venv/bin/python -m pip install --no-index wheels/*.whl
-.venv/bin/python -I tests/sdk_smoke.py build/stratadb_server
-python3 tests/deployment_smoke.py build
-```
+## Local file inventory
 
-The host smoke test succeeded with the clean build and a separate Release build from the Dockerfile's native source inputs with BUILD_TESTING off. The supervisor started standalone SQL and three replicas. A validated HTTPS client read stored data after restart. The test rejected untrusted certificates, missing and incorrect authorization and missing or short credentials. Native SQL, replica TCP and peer UDP remain unauthenticated inside the trusted environment. The [local deployment guide](LOCAL_DEPLOYMENT.md) describes UID 10001 and loopback publication. Docker configuration parsing passed. Docker execution, mount readability, shutdown inside the container and persistence in named volumes await a running daemon.
+### Modified (18)
 
-## Performance and release gates
-
-The final three local trials measured 57.82 µs for the indexed range and 3,631.57 µs for the same forced scan. Four-row replicated requests delivered 109.112 rows/s versus 27.368 with single-row requests in a 60-row loopback workload. Native frame inspection took 10.35 µs. The larger typed SDK lookup sample slowed between measurement sets. See [full results and raw trial logs](PORTFOLIO_BENCHMARKS.md) for timing boundaries and dispersion.
-
-Chrome returned SIGABRT with empty stdout and stderr before DOM verification. No sandbox protections were disabled. Browser UI, layout, keyboard navigation, disconnected states, browser authentication and screenshots are unverified. The hosted Runtime workflow provisions Chrome and Playwright and exercises disposable native services. The Docker job uses separate Compose projects. Workflow YAML parsed locally. Hosted results require a future authorized commit and push. Do not present this tree as production-hardened or publicly deployed.
-
-Suggested commit message — `Verify snapshot recovery and expose bounded session, replay and physical inspection in Studio`
-
-## Working-tree inventory
-
-### Added (14)
-
-- `.github/workflows/runtime.yml`
-- `benchmarks/inspection_bench.cpp`
-- `benchmarks/portfolio.py`
-- `benchmarks/results/portfolio-final-macos.txt`
-- `benchmarks/results/portfolio-macos.txt`
+- `.github/workflows/storage.yml`
+- `ARCHITECTURE.md`
+- `README.md`
 - `docs/DEMONSTRATION.md`
 - `docs/FINAL_ENGINEERING_REPORT.md`
 - `docs/INTERVIEW.md`
-- `docs/PORTFOLIO_BENCHMARKS.md`
-- `tests/browser_acceptance.py`
-- `tests/deployment_probe.py`
-- `tests/docker_smoke.sh`
-- `tests/runtime_inspection.py`
-- `tests/sdk_smoke.py`
-
-### Modified (37)
-
-- `.dockerignore`
-- `.github/workflows/storage.yml`
-- `.gitignore`
-- `ARCHITECTURE.md`
-- `CMakeLists.txt`
-- `README.md`
 - `docs/LOCAL_DEPLOYMENT.md`
-- `docs/NETWORK_PROTOCOL.md`
-- `docs/RAFT_SNAPSHOTS.md`
+- `docs/PORTFOLIO_BENCHMARKS.md`
 - `docs/RELEASE_CHECKLIST.md`
 - `docs/STUDIO.md`
-- `engine/include/stratadb/buffer/buffer_pool.hpp`
-- `engine/include/stratadb/index/b_plus_tree.hpp`
-- `engine/include/stratadb/storage/disk_manager.hpp`
-- `engine/include/stratadb/storage/page.hpp`
-- `engine/src/b_plus_tree.cpp`
-- `engine/src/buffer_pool.cpp`
-- `engine/src/database.cpp`
-- `engine/src/page.cpp`
-- `engine/src/raft_file_storage.cpp`
-- `engine/src/raft_snapshot.cpp`
-- `engine/src/redo_log.cpp`
-- `engine/src/session.cpp`
-- `engine/src/session_scheduler.hpp`
-- `examples/replica.cpp`
-- `examples/server.cpp`
-- `sdk/python/README.md`
-- `sdk/python/src/stratadb/standalone.py`
 - `studio/demo.py`
+- `studio/server.py`
 - `studio/static/index.html`
 - `studio/static/studio.css`
 - `studio/static/studio.js`
 - `tests/CMakeLists.txt`
-- `tests/deployment_smoke.py`
-- `tests/raft_tests.cpp`
-- `tests/snapshot_install.py`
-- `tests/studio_integration.py`
+- `tests/browser_acceptance.py`
+- `tests/docker_smoke.sh`
+
+### Added (17)
+
+- `Makefile`
+- `benchmarks/results/sdk-recheck-macos.csv`
+- `docs/screenshots/admission.jpg`
+- `docs/screenshots/catalog.jpg`
+- `docs/screenshots/frames.jpg`
+- `docs/screenshots/pages.jpg`
+- `docs/screenshots/plan.jpg`
+- `docs/screenshots/recovery.jpg`
+- `docs/screenshots/redo.jpg`
+- `docs/screenshots/replicas.jpg`
+- `docs/screenshots/sessions.jpg`
+- `docs/screenshots/slots.jpg`
+- `docs/screenshots/subtree.jpg`
+- `docs/screenshots/transactions.jpg`
+- `docs/screenshots/tree.jpg`
+- `docs/screenshots/warehouse.jpg`
+- `studio/commerce.py`
+
+Suggested commit message — `Verify Studio warehouse plans and document live recovery and replica inspection`.

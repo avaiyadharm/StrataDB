@@ -1,6 +1,6 @@
 # StrataDB release checklist
 
-Current base `129725f` on main. The release remains open for browser, container and hosted verification. The historical records below describe earlier source revisions.
+Local changes on `89f3642` on main. The release remains open for automated browser, container and hosted verification. The historical records below describe earlier source revisions.
 
 ## Local verification
 
@@ -12,13 +12,13 @@ Current base `129725f` on main. The release remains open for browser, container 
 | Retention | Completed and verified for owned candidates | snapshot_install.py covers interruption before cleanup, repeated generation swaps, independent exports and unrelated files. Unmarked, partial or ambiguous directories require offline review |
 | Large index, slots, frames | Completed and verified through native services | b_plus_tree.cpp, buffer_pool.cpp, database.cpp, runtime_inspection.py. inspection.tree traversed 8,502 keys and checked the 256-node limit, depth, child order, leaf links, extreme keys and frame eligibility. Changing data may shift pagination |
 | SDK installation | Completed and verified | sdk/python and tests/sdk_smoke.py. An offline wheel installed into a fresh environment, connected to a live server, and retrieved exact BIGINT values and metadata |
-| Studio HTTP and demo | Completed and verified | studio/server.py, studio/demo.py, studio.integration and studio.startup. Catalog, SELECT, plan output, views, read-only enforcement, origin and response checks passed. Both demo queries reproduced on a disposable source copy |
-| Studio browser and screenshots | Blocked by environment | Chrome 159.0.8154.107 exited with signal 6 before producing a DOM. Playwright unavailable locally. tests/studio_browser.py and tests/browser_acceptance.py are configured for hosted execution. No visual, keyboard, browser-authentication or screenshot sign-off |
+| Studio HTTP and demo | Completed and verified | studio/server.py, studio/demo.py, studio.integration and studio.startup. Catalog, SELECT, plan output, views, read-only enforcement, origin and response checks passed. studio.warehouse verified all four result sets, access paths and a branch root on a disposable source copy |
+| Studio browser and screenshots | Live walkthrough passed | Connected Chrome exercised two native fixtures, keyboard submission, plan selection, inspection, mobile layout and disconnect. [14 screenshots](DEMONSTRATION.md). The isolated Chrome launch aborted before DOM creation. Local Python Playwright and interactive HTTPS login remain unverified |
 | Deployment security | Completed and verified on host within local scope | studio/server.py, deploy/local.py, tests/deployment_smoke.py and deployment_probe.py. Missing, short and unauthorized credentials rejected, certificate trust checked, authenticated SQL and replicated persistence passed. Native ports remain trusted local services |
-| Docker runtime and mounted credentials | Blocked by environment | Docker Desktop socket absent. Compose configuration and bash syntax passed. tests/docker_smoke.sh awaits Linux runtime. Docker Desktop file sharing permissions remain unverified |
+| Docker runtime and mounted credentials | Blocked by environment | Docker Desktop socket access denied. Compose configuration and bash syntax passed. tests/docker_smoke.sh awaits Linux runtime. Docker Desktop file sharing permissions remain unverified |
 | Final performance evaluation | Completed and verified | benchmarks/portfolio.py ran three trials. See [raw evidence and caveats](PORTFOLIO_BENCHMARKS.md) |
-| Clean reproducibility | Completed and verified locally | A fresh source-only copy built and passed all 52 tests, installed the SDK, ran SQL, started Studio and restarted a cluster. No CI dependency download was needed. A separate build with BUILD_TESTING off passed host deployment checks |
-| Presentation | Prepared | README, architecture, [recording guide](DEMONSTRATION.md) and [interview notes](INTERVIEW.md). Capture and video remain outstanding |
+| Clean reproducibility | Completed and verified locally | A fresh source-only copy built and passed all 53 tests, installed the SDK, ran SQL, started Studio and restarted a cluster. No CI dependency download was needed. A separate build with BUILD_TESTING off passed host deployment checks |
+| Presentation | Prepared | README, architecture, [recording guide](DEMONSTRATION.md) and [interview notes](INTERVIEW.md). Screenshots captured. Recording remains outstanding |
 | Hosted jobs | Implemented but awaiting verification | storage.yml preserves the Ubuntu and macOS matrix. runtime.yml adds integration and container jobs. No final commit or push authorized |
 | Multi-host operation | Deferred intentionally | Trusted local networking only. Concurrent writers, MVCC, sharding and dynamic membership are unsupported by design |
 

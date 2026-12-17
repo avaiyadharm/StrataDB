@@ -96,10 +96,29 @@ pre { font: 12px/1.65 var(--mono); color: #c3e0d7; white-space: pre-wrap; overfl
 .engine-grid code { color: var(--muted); font: 11px var(--mono); }
 .engine-detail { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 16px; background: var(--base); font: 12px/1.8 var(--mono); }
 #engine-pager { justify-content: flex-end; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#samples { font-size: 12px; padding: 5px 8px; max-width: 100%; }
+.spread { gap: 8px; flex-wrap: wrap; }
+#schema button { margin: 10px 0; }
+#engine-data { max-height: max(380px, 57vh); }
+#engine-data table { width: max-content; min-width: 100%; }
+#engine-data td { max-width: 32ch; }
+th { position: sticky; top: 0; }
+textarea:focus-visible { outline-offset: -2px; }
+.read-form label { min-width: 0; }
+input, select { max-width: 100%; }
+button:disabled { cursor: default; }
 #engine-data .actions { flex-wrap: wrap; }
 #engine-data .actions:empty { display: none; }
 #engine-data > p { padding: 0 16px; }
 @media (max-width: 680px) {
   .rail .mode { display: flex; padding-top: 8px; gap: 8px; }
+}
+main, .rail, .workspace, .panel { min-width: 0; }
+@media (max-width: 680px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  .workspace { padding-block: 16px; }
+  .read-form label { flex: 1 1 145px; }
+  .mode { flex-wrap: wrap; }
+  .node dl { grid-template-columns: minmax(0, 1fr) auto; }
+  .node dt { overflow-wrap: anywhere; }
 }

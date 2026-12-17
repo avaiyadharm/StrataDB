@@ -24,7 +24,9 @@
     <section id="query-view" class="workspace">
       <div class="title"><div><h1>SQL workspace</h1><p>Run a SELECT or inspect its execution plan.</p></div><span class="tag">Standalone · read only</span></div>
       <form id="query-form" class="panel">
-        <label for="sql" class="panel-heading">Statement</label>
+        <div class="panel-heading spread"><label for="sql">Statement</label>
+          <select id="samples" aria-label="Load a demo query" hidden></select>
+        </div>
         <textarea id="sql" rows="7" spellcheck="false" placeholder="SELECT * FROM table_name LIMIT 25"></textarea>
         <div class="actions"><button class="primary" type="submit" value="query">Run query</button><button type="submit" value="plan">Explain</button><button type="submit" value="analyze">Explain analyze</button><span class="shortcut">⌘ / Ctrl + Enter</span></div>
       </form>
@@ -56,7 +58,7 @@
     </section>
     <section id="cluster-view" class="workspace" hidden>
       <div class="title"><div><h1>Replicas</h1><p>Inspect live roles, application progress, and replicated rows.</p></div><button id="cluster-refresh">Refresh</button></div>
-      <div id="nodes" aria-live="polite" class="nodes" aria-live="polite"></div>
+      <div id="nodes" class="nodes" aria-live="polite"></div>
       <section class="panel">
         <div class="panel-heading">Read replicated data</div>
         <form id="replica-form" class="actions read-form"><label>Node <select id="replica-port" required></select></label>

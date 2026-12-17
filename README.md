@@ -1,12 +1,16 @@
 # <img src="studio/static/strata.svg" width="36" alt=""> StrataDB
 
-**Database engineering from first principles.**
+**A C++20 relational database with a live view into query execution, storage and recovery.**
 
 [![Storage](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml)
+
+[![Runtime](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml)
 
 Run a SQL query, follow its execution plan and inspect the B+ Tree pages behind it. StrataDB pairs a C++20 relational engine with a read-only browser workspace and a three-process local Raft experiment.
 
 [Studio walkthrough](docs/STUDIO.md) · [Local HTTPS deployment](docs/LOCAL_DEPLOYMENT.md) · [Snapshot recovery](docs/RAFT_SNAPSHOTS.md) · [Verification and limitations](docs/RELEASE_CHECKLIST.md)
+
+![Studio showing results from the warehouse database](docs/screenshots/warehouse.jpg)
 
 ```mermaid
 flowchart TD
@@ -24,21 +28,37 @@ StrataDB implements persistent 4 KiB slotted pages, integer B+ Trees, cost-based
 
 [Four-minute demonstration](docs/DEMONSTRATION.md) · [Benchmark results](docs/PORTFOLIO_BENCHMARKS.md) · [Engineering report](docs/FINAL_ENGINEERING_REPORT.md)
 
+## Run the warehouse demo
+
+Use Make, CMake 3.24 or later, a C++20 compiler and Python 3.10+ on macOS or Linux. From the repository root run `make demo`. This builds Release binaries in `build-release`, seeds 2,048 inventory rows and four categories, collects statistics and checks a rollback. Open [Studio](http://127.0.0.1:7410). Use `make demo PORT=0` to request a free port and follow the printed URL instead.
+
+Choose **Warehouse totals** and run it with Ctrl+Enter. **Explain analyze** shows how the join feeds four category totals. Open Catalog, select inventory and click the primary index to follow a branch into a leaf. Ctrl+C stops the demo and discards its temporary data.
+
+```sql
+SELECT id, item, quantity FROM inventory WHERE id = 102
+```
+
+The monitor still has 17 units after the rollback. See [the live inspection gallery](docs/DEMONSTRATION.md) for the separate crash recovery and replica fixtures.
+
+![Execution steps and measured row counts](docs/screenshots/plan.jpg)
+
 ## Build and test
 
-Use CMake 3.24 or later, a C++20 compiler and Python 3.10+ on macOS or Linux.
+```sh
+make test
+make dataset
+make debug
+make sanitize
+make tsan
+```
+
+The last command runs the targeted session and scheduler checks. For the smaller inventory example and the editor build directory use the following commands.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure --no-tests=error
 python3 studio/demo.py --server build/stratadb_server
-```
-
-Open [Studio](http://127.0.0.1:7410) and run the query below. It returns Monitor and 12. Choose **Explain analyze** to inspect the actual index access and projection. The demo uses a temporary database. Stop it with Ctrl+C.
-
-```sql
-SELECT item, quantity FROM inventory WHERE id = 2
 ```
 
 The storage, buffer, and index tests run directly through CTest on a clean machine. When GoogleTest is installed, CMake registers the same cases with GoogleTest. Pass `-DSTRATADB_FETCH_GTEST=ON` to download the pinned GoogleTest release, as CI does. Pass `-DSTRATADB_SANITIZERS=ON` in a separate build directory to enable AddressSanitizer and UndefinedBehaviorSanitizer.
@@ -84,7 +104,7 @@ with connect(port=8818) as db:
 
 The local Release benchmark returned the same five rows in 57.82 µs with an index range and 3,631.57 µs with a forced scan. Those are medians of three 101-query trials on 6,000 rows. The [full evaluation](docs/PORTFOLIO_BENCHMARKS.md) includes memory, latency, replication, runtime overhead and raw evidence.
 
-This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. Browser and container runtime verification remain pending. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
+This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The live Studio walkthrough ran in Chrome. The standalone browser scripts, container runtime and hosted checks for these changes still need verification. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
 
 
 Raw storage files support one heap and multiple persistent integer indexes. Relational files support multiple tables and a persistent catalog. The heap and indexes can share a configurable buffer pool with LRU or CLOCK replacement, an exclusive file lock, and explicit `sync()`. Embedded SQL commits through the redo log and recovers committed changes on reopen. Raw storage files retain their original explicit synchronization boundary. Sessions support shared read-only transactions and one exclusive writer. The TCP server uses the same single-writer session scheduler. An experimental three-process replica cluster runs a fixed set of logical writes over loopback. The standalone server still provides the full existing SQL interface.
@@ -106,6 +126,8 @@ Raw storage files support one heap and multiple persistent integer indexes. Rela
 - [Replication engineering report](docs/DISTRIBUTED_REPORT.md)
 
 ## StrataDB Studio
+
+![Local replica roles and snapshot progress](docs/screenshots/replicas.jpg)
 
 Use the [local Studio walkthrough](docs/STUDIO.md) to browse real SQL results, inspect execution plans and catalog data, and check configured replica nodes. The [Python SDK](sdk/python/README.md) supports both standalone connections and the separate [replica client protocol](docs/REPLICA_CLIENT_PROTOCOL.md).
 

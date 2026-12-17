@@ -1,61 +1,66 @@
-# StrataDB recording guide
+# From a SQL query to disk and recovery
 
-Aim for four minutes. Use disposable local data. Hide shell prompts containing personal paths, credentials and unrelated windows. Browser screenshots and recording are pending.
+Use a four-minute recording with two disposable environments. Keep personal paths and credentials outside the capture. These screenshots came from the running application. The video remains to be recorded.
 
-## Start from the repository root
+## Prepare both terminals
+
+Run `make demo` from the repository root. Open the printed loopback URL. Once the build finishes, run the following in another terminal and open its separate URL in a second tab.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build --parallel 4
-python3 studio/demo.py --server build/stratadb_server --port 7410
+python3 tests/browser_acceptance.py build-release --serve
 ```
 
-Open http://127.0.0.1:7410 on the same machine. The script starts the native server, creates inventory and categories in a temporary database, commits the seed and rolls back a change to the monitor quantity. Ctrl+C stops this demo. Use a separate terminal for CTest.
+The first tab uses standalone warehouse data. The second uses a recovered standalone database and a separate three-member local replica cluster. Leave both processes running during the recording.
 
-## Recording sequence
+## 0:00–0:35 · Check the rollback
 
-**0:00–0:30 · Engine and catalog**  
-Introduce the C++20 database and its read-only Studio. Open Catalog, inventory, then categories. Copy the inventory primary index name.
-
-**0:30–1:25 · Query and plan**  
-Run each query separately. Use Explain analyze on the SELECT text. The gateway supplies the EXPLAIN prefix.
+Select **Product lookup** in the first tab. Run the query with Cmd+Enter or Ctrl+Enter.
 
 ```sql
-SELECT item, quantity FROM inventory WHERE id = 2
+SELECT id, item, quantity FROM inventory WHERE id = 102
 ```
 
-Expected row — Monitor, 12. The verified demo selected an index lookup, estimated one access row and emitted one row. Click each step, then show raw JSON. A different machine can report a different elapsed time.
+The seed transaction committed 2,048 products. A later update set this monitor's quantity to zero and rolled back. Show Monitor 0102 with 17 units, then open Explain analyze and point out the index lookup.
+
+## 0:35–1:25 · Follow the work
+
+Select **Warehouse totals** and run this query. Studio adds the EXPLAIN prefix when you choose a plan action.
 
 ```sql
 SELECT c.category, SUM(i.quantity) AS units
-FROM inventory AS i JOIN categories AS c ON i.id = c.id
-GROUP BY c.category ORDER BY c.category
+FROM inventory AS i JOIN categories AS c ON i.category_id = c.id
+GROUP BY c.category HAVING SUM(i.quantity) > 10000
+ORDER BY c.category
 ```
 
-Expected rows in order — Cable 42, Display 12, Input 44 and Office 13. The verified plan used a hash join and aggregation. Contrast the six matched pairs with the four result groups. For an indexed range with residual filtering use the measured 6,000-row experiment in [the benchmark report](PORTFOLIO_BENCHMARKS.md).
+Read the four totals in order — Audio 25,585, Displays 25,502, Input 25,621 and Office 25,538. Select the hash join and compare its 2,048 matched rows with the four final groups. The view follows ordered native steps. Timing varies. **Stock range** returns IDs 101 through 105 via the index. **Stock scan** counts 2,028 products with positive stock.
 
-**1:25–2:10 · Physical storage**  
-Open Engine, B+ Tree and enter the index name. The six rows fit in one leaf. Compare its actual page ID to Physical pages. Select a heap page and inspect slot offsets. Explain the 4096-byte limit, pin counts, eligibility and how inspection can warm the cache. The large tree fixture is separate.
+## 1:25–2:15 · Inspect storage
 
-**2:10–2:55 · Durability**  
-Show Transaction history early enough to see the demo commit and rollback before the ring wraps. Show redo publication and synchronization. A clean startup should have an empty recovery view. Run the crash test in a terminal and explain how reopening twice verifies replay and retirement.
+Select inventory in Catalog. Use its index button to open the B+ Tree. Follow a branch to a leaf. Switch to physical pages, select a heap page and inspect slots. Show how directory offsets locate records inside 4 KiB pages. Open Frames and explain why pinned frames cannot be evicted. Inspection itself can warm the buffer pool.
+
+## 2:15–3:00 · Show recovery
+
+Switch to the second tab. Open the recovery view and show the replayed pages from a process interrupted after durable redo publication. The captured run replayed two pages. Use the printed index name for the larger tree. The first response is capped at 256 nodes. Expand a subtree to see more. Show a transaction event and distinguish it from the current session list.
+
+## 3:00–3:45 · Check the replicas
+
+Show the leader, both followers and the leader's compacted boundary. Run `SELECT * FROM stock` in the replica query view. The committed batch created row (1, 42). The warehouse is independent. Press Return once in the second terminal and wait for Studio to report the standalone disconnect. Press Return again to close the remaining fixture. Stop the first demo with Ctrl+C.
+
+## 3:45–4:00 · Explain the limits
+
+Show the [local measurements](PORTFOLIO_BENCHMARKS.md) with the workload sizes. The replicated experiment has fixed membership and uses loopback. For a longer technical demonstration, run the checks below to show crash replay, follower catch-up and interrupted transfer separately.
 
 ```sh
-ctest --test-dir build -V -R '^inspection\.(scheduler|replay|tree)$'
+ctest --test-dir build-release -V -R '^inspection\.(scheduler|replay|tree)$'
+STRATADB_TEST_INSTALL_TIMING=1 ctest --test-dir build-release -V -R '^replication\.(install|cancel)$'
 ```
 
-**2:55–3:45 · Replication**  
-Run the controlled three-process experiment. It creates an indexed table, commits a batch, stops a follower, compacts the leader, restores the follower, retries a receipt after failover and checks all members. The cancellation case also stops a leader during a paused transfer. Read the measured durations from this run.
+## Studio gallery
 
-```sh
-STRATADB_TEST_INSTALL_TIMING=1 ctest --test-dir build -V -R '^replication\.(install|cancel)$'
-```
-
-For live Studio replica cards, use a separate [identified cluster](CLUSTER_IDENTITY.md) with client ports 18431–18433 and [configure Studio](STUDIO.md). The temporary demo above has no attached cluster. Do not imply the standalone inventory is replicated.
-
-**3:45–4:00 · Evidence and scope**  
-Show local results and the benchmark methodology. Show hosted checks only for the exact tested revision. State the limits of the fixed three-member local experiment.
-
-## Capture checklist
-
-After browser acceptance, capture 1440 × 960 views of the workspace, inventory result, selected plan step, catalog, index, heap slots, resident frames, transaction events, real recovery, replica progress and snapshots. Review all data before saving suitable images under `docs/screenshots/`. Never populate an empty panel with synthetic telemetry.
+| Topic | Captures at 1440 × 960 |
+| --- | --- |
+| Query execution | [Warehouse](screenshots/warehouse.jpg) · [Plan](screenshots/plan.jpg) · [Catalog](screenshots/catalog.jpg) |
+| Physical layout | [Tree](screenshots/tree.jpg) · [Subtree](screenshots/subtree.jpg) · [Pages](screenshots/pages.jpg) · [Slots](screenshots/slots.jpg) · [Frames](screenshots/frames.jpg) |
+| Scheduling | [Sessions](screenshots/sessions.jpg) · [Transactions](screenshots/transactions.jpg) · [Admission](screenshots/admission.jpg) |
+| Durability | [Redo](screenshots/redo.jpg) · [Recovery](screenshots/recovery.jpg) · [Replicas](screenshots/replicas.jpg) |

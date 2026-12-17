@@ -35,6 +35,21 @@ function signal(target, message, failed = false) {
 }
 
 const sql = byId("sql");
+const samples = byId("samples");
+api("/api/samples").then(({queries}) => {
+  if (!Object.keys(queries).length) return;
+  samples.add(new Option("Load a demo query…", ""));
+  for (const [name, statement] of Object.entries(queries)) samples.add(new Option(name, statement));
+  samples.hidden = false;
+  samples.onchange = () => {
+    if (!samples.value) return;
+    sql.value = samples.value;
+    samples.selectedIndex = 0;
+    byId("query-status").textContent = "Ready";
+    signal(byId("results"), "Run this statement to view results.");
+    sql.focus();
+  };
+}).catch(() => { samples.hidden = true; });
 const queryForm = byId("query-form");
 queryForm.addEventListener("submit", async event => {
   event.preventDefault();
@@ -54,7 +69,7 @@ queryForm.addEventListener("submit", async event => {
     } else {
       target.replaceChildren(table(data.columns, data.rows));
       if (!data.rows.length) target.append(element("p", "No matching rows.", "subtle"));
-      status.textContent = data.truncated ? `First ${data.rows.length} rows` : `${data.rows.length} rows`;
+      status.textContent = data.truncated ? `First ${data.rows.length} rows` : `${data.rows.length} ${data.rows.length === 1 ? "row" : "rows"}`;
     }
   } catch (error) {
     status.textContent = "Query failed";
@@ -80,7 +95,18 @@ async function schema(name) {
     const {schema: fields, indexes} = await api(`/api/catalog?table=${encodeURIComponent(name)}`);
     if (byId("schema-name").textContent !== name) return;
     target.replaceChildren(table(fields.columns, fields.rows), element("h3", "Indexes"));
-    if (indexes.rows.length) target.append(table(indexes.columns, indexes.rows));
+    if (indexes.rows.length) {
+      target.append(table(indexes.columns, indexes.rows));
+      for (const [index] of indexes.rows) {
+        const button = element("button", "Inspect " + index);
+        button.onclick = () => {
+          byId("engine-kind").value = "tree";
+          byId("engine-index").value = index;
+          document.querySelector('[data-view="engine"]').click();
+        };
+        target.append(button);
+      }
+    }
     else target.append(element("p", "No indexes."));
   } catch (error) {
     if (byId("schema-name").textContent === name) signal(target, error.message, true);

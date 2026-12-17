@@ -23,6 +23,6 @@
 \begin{itemize}
   \item Built a persistent relational engine with 4 KiB slotted pages, B+ Tree indexes, RAII buffer guards and cost-based SQL planning.
   \item Implemented physical redo recovery, durable request deduplication and snapshot-assisted catch-up in a three-process Raft cluster.
-  \item Validated 52 local tests in Debug, Release and ASan/UBSan builds and measured 3.99$\times$ higher row throughput with four-row batches in a 60-row loopback experiment.
+  \item Validated 53 local tests in Debug, Release and ASan/UBSan builds and measured 3.99$\times$ higher row throughput with four-row batches in a 60-row loopback experiment.
 \end{itemize}
 ```

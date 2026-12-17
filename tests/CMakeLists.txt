@@ -128,3 +128,9 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(inspection.${view} PROPERTIES TIMEOUT 120)
     endforeach()
 endif()
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME studio.warehouse COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../studio/demo.py" --check --server $<TARGET_FILE:stratadb_server>)
+    set_tests_properties(studio.warehouse PROPERTIES TIMEOUT 120)
+endif()

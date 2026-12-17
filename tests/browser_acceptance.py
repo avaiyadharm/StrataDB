@@ -8,17 +8,17 @@ import tempfile
 import threading
 from contextlib import ExitStack
 
-from playwright.sync_api import expect, sync_playwright
-
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from studio.server import StudioServer
-from stratadb import connect, ProtocolError
+from stratadb import connect, connect_cluster, ProtocolError
 from replica_processes import Replica, leader, ports, wait_for
 from network_integration import server
 
 
 def check(page, index):
+    from playwright.sync_api import expect
+
     def view(name):
         page.locator(f'button[data-view="{name}"]').click()
 
@@ -31,12 +31,17 @@ def check(page, index):
     editor.fill("SELECT id FROM items WHERE id = 9223372036854775807")
     editor.press("Control+Enter")
     expect(page.locator("#results tbody")).to_have_text("9223372036854775807")
+    page.click('button[value="plan"]')
+    expect(page.locator(".operator-flow")).to_be_visible()
     page.click('button[value="analyze"]')
     page.locator(".operator-flow button").last.click()
     expect(page.locator(".operator-details")).to_contain_text("project")
     editor.fill("SELECT * FROM items WHERE id = -1")
     page.click('button[value="query"]')
     expect(page.locator("#results")).to_contain_text("No matching rows")
+    editor.fill("SELECT id\nFROM items")
+    editor.press("Control+Enter")
+    expect(page.locator("#query-status")).to_contain_text("First 64 rows")
     editor.fill("SELECT * FROM missing")
     page.click('button[value="query"]')
     expect(page.locator("#results .error")).to_be_visible()
@@ -45,7 +50,11 @@ def check(page, index):
     expect(page.locator("#schema")).to_contain_text(index)
     view("engine")
     expect(page.locator(".engine-detail")).to_contain_text("metadata")
+    page.get_by_role("button", name="Page 1 heap", exact=True).click()
+    page.get_by_role("button", name="Inspect slots").click()
+    expect(page.locator("#engine-data")).to_contain_text("directory_offset")
     inspect("frames", "evictable")
+    inspect("sessions", "queue_position")
     inspect("transactions", "opened")
     inspect("recovery", "complete")
     inspect("tree", "Enter an index")
@@ -58,12 +67,12 @@ def check(page, index):
     expect(page.locator("#nodes .node")).to_have_count(3)
     expect(page.locator("#nodes")).to_contain_text("leader")
     expect(page.locator("#nodes")).to_contain_text("Snapshot index")
-    page.set_viewport_size({"width": 600, "height": 820})
+    page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_viewport_size({"width": 1440, "height": 960})
 
 
-def run(build):
+def run(build, serve=False):
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         dbfile = Path(temp) / "live.sdb"
         executable = str(build / "stratadb_server")
@@ -97,12 +106,28 @@ def run(build):
             stack.callback(node.stop, crash=True)
             node.ready()
             nodes[i] = node
-        wait_for(lambda: leader(nodes))
+        primary = wait_for(lambda: leader(nodes))
+        endpoints = [("127.0.0.1", n) for n in tcp]
+        with connect_cluster(endpoints) as client:
+            result = client.execute_batch(endpoints[primary.node - 1], "studio", 1, [
+                ("CREATE TABLE stock (id BIGINT PRIMARY KEY, quantity INTEGER)", ()),
+                ("INSERT INTO stock VALUES (1, 42)", ())])
+            assert result.outcome == "COMMITTED"
+            wait_for(lambda: all(n.status()[3] >= result.replica.index for n in nodes.values()))
+            primary.send("compact")
+            assert primary.get().startswith("COMPACTED ")
         gateway = stack.enter_context(StudioServer(0, port, tcp))
         thread = threading.Thread(target=gateway.serve_forever)
         thread.start()
         stack.callback(thread.join)
         stack.callback(gateway.shutdown)
+        if serve:
+            print(gateway.origin, index, flush=True)
+            input("Press Return to disconnect the standalone server. ")
+            native.close()
+            input("Press Return to stop the gateway and replicas. ")
+            return
+        from playwright.sync_api import expect, sync_playwright
         pw = stack.enter_context(sync_playwright())
         browser = pw.chromium.launch(channel="chrome", chromium_sandbox=True)
         stack.callback(browser.close)
@@ -119,4 +144,4 @@ def run(build):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]).resolve())
+    run(Path(sys.argv[1]).resolve(), sys.argv[2:] == ["--serve"])

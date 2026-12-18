@@ -19,6 +19,7 @@ CHECK = """
     }
     throw Error(selector);
   };
+  document.querySelector('[data-view="query"]').click();
   document.querySelector("#sql").value = "SELECT * FROM inventory WHERE id = 2";
   document.querySelector('[value="query"]').click();
   const result = await wait("#results tbody");

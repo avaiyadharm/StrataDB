@@ -10,7 +10,9 @@ Trace a SQL query from a cost-based plan to the 4 KiB pages of a persistent B+ T
 
 [Prerequisites](#run-the-warehouse-demo) · [Benchmarks](#measurements-and-scope) · [Architecture](ARCHITECTURE.md) · [Engineering report](docs/FINAL_ENGINEERING_REPORT.md) · [Recording guide](docs/DEMONSTRATION.md)
 
-![Studio showing results from the warehouse database](docs/screenshots/warehouse.jpg)
+![Studio overview of the disposable warehouse](docs/screenshots/overview.jpg)
+
+[SQL workspace](docs/screenshots/warehouse.jpg) · [Studio controls and inspection limits](docs/STUDIO.md) · [Light theme](docs/screenshots/light.jpg) · [Mobile layout](docs/screenshots/mobile.jpg)
 
 ```mermaid
 flowchart TD
@@ -28,7 +30,7 @@ flowchart TD
 
 Use Make, CMake 3.24 or later, a C++20 compiler and Python 3.10+ on macOS or Linux. From the repository root run `make demo`. This builds Release binaries in `build-release`, seeds 2,048 inventory rows and four categories, collects statistics and checks a rollback. Open [Studio](http://127.0.0.1:7410). Use `make demo PORT=0` to request a free port and follow the printed URL instead.
 
-Choose **Warehouse totals** and run it with Ctrl+Enter. **Explain analyze** shows how the join feeds four category totals. Open Catalog, select inventory and click the primary index to follow a branch into a leaf. Ctrl+C stops the demo and discards its temporary data.
+Choose **Warehouse totals** and run it with Ctrl+Enter. **Explain analyze** shows how the join feeds four category totals. Open **Database explorer**, select **inventory** and click the primary index to follow a branch into a leaf. Ctrl+C stops the demo and discards its temporary data.
 
 ```sql
 SELECT id, item, quantity FROM inventory WHERE id = 102
@@ -115,7 +117,7 @@ Three local Release trials on an Intel MacBook Pro with concurrent build activit
 
 Capturing a 1,024-row snapshot took 9.38 ms and verifying it took 2.97 ms. [Methodology and raw data](docs/PORTFOLIO_BENCHMARKS.md#source-archive-recheck-at-f444a1f) describe the earlier source archive, trial counts and limitations.
 
-This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The live Studio walkthrough ran in Chrome. Hosted Ubuntu ran both automated browser scripts and the standalone and replicated Docker checks. Local macOS Docker access and isolated Chrome launch remain restricted. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
+This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The redesigned Studio was exercised locally in the in-app browser. The hosted results above predate this redesign. Hosted Ubuntu ran both automated browser scripts and the standalone and replicated Docker checks. Local macOS Docker access and isolated Chrome launch remain restricted. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
 
 
 ## How a write reaches disk

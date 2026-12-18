@@ -1,75 +1,274 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" href="/strata.svg">
-  <title>StrataDB Studio</title>
-  <link rel="stylesheet" href="/studio.css">
-  <script src="/studio.js" defer></script>
-</head>
-<body>
-  <aside class="rail">
-    <div class="identity"><img src="/strata.svg" width="36" height="36" alt=""><span>StrataDB <small>Studio</small></span></div>
-    <nav aria-label="Workspace">
-      <button data-view="query" aria-current="page"><span aria-hidden="true">›_</span> Query</button>
-      <button data-view="catalog"><span aria-hidden="true">▤</span> Catalog</button>
-      <button data-view="engine"><span aria-hidden="true">▦</span> Engine</button>
-      <button data-view="cluster"><span aria-hidden="true">◈</span> Replicas</button>
-    </nav>
-    <div class="mode"><span class="subtle">Connection</span><strong id="connection" aria-live="polite">Checking SQL server</strong></div>
-  </aside>
-  <main>
-    <header class="bar"><span>Workspace <span aria-hidden="true">/</span> <strong id="breadcrumb">Query</strong></span><span class="mode-label">Local workspace</span></header>
-    <section id="query-view" class="workspace">
-      <div class="title"><div><h1>SQL workspace</h1><p>Run a SELECT or inspect its execution plan.</p></div><span class="tag">Standalone · read only</span></div>
-      <form id="query-form" class="panel">
-        <div class="panel-heading spread"><label for="sql">Statement</label>
-          <select id="samples" aria-label="Load a demo query" hidden></select>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/strata.svg" />
+    <title>StrataDB Studio</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <script src="/studio.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="/strata.svg" alt="" width="29" /><b>StrataDB</b><span>Studio</span></div>
+      <button id="collapse" title="Toggle navigation" data-icon="panel"></button>
+      <span class="environment"><i data-icon="database"></i> Local workspace</span>
+      <span class="pill" id="health"
+        ><span id="connection" aria-live="polite">Checking SQL server</span></span
+      >
+      <button id="search" data-icon="search" title="Open command palette">
+        <span>Search commands</span><kbd>⌘ K</kbd>
+      </button>
+      <span class="readonly"><i data-icon="lock"></i>Read-only</span>
+      <button id="theme" title="Switch theme" data-icon="sun"></button>
+      <button id="settings" title="Settings" data-icon="settings"></button>
+    </header>
+    <nav aria-label="Workspace" id="nav"></nav>
+    <div id="shade" hidden></div>
+    <main>
+      <div class="title">
+        <div>
+          <h1 id="heading" tabindex="-1">Overview</h1>
+          <p id="subtitle"></p>
         </div>
-        <textarea id="sql" rows="7" spellcheck="false" placeholder="SELECT * FROM table_name LIMIT 25"></textarea>
-        <div class="actions"><button class="primary" type="submit" value="query">Run query</button><button type="submit" value="plan">Explain</button><button type="submit" value="analyze">Explain analyze</button><span class="shortcut">⌘ / Ctrl + Enter</span></div>
-      </form>
-      <section class="panel results"><div class="panel-heading spread">Results <span id="query-status" aria-live="polite">Ready</span></div><div id="results" aria-live="polite" class="result-content subtle">Query results and plans appear here.</div></section>
-    </section>
-    <section id="engine-view" class="workspace" hidden>
-      <div class="title"><div><h1>Engine inspector</h1><p>Standalone database · current state</p></div></div>
-      <section class="panel">
-        <form class="actions read-form" id="inspect-form">
-          <label>Inspect<select id="engine-kind">
-            <option value="pages">Physical pages</option><option value="frames">Buffer frames</option>
-            <option value="buffer">Buffer counters</option><option value="tree">B+ Tree</option>
-            <option value="slots">Heap slots</option><option value="sessions">Live sessions</option>
-            <option value="transactions">Transaction history</option><option value="recovery">Startup recovery</option>
-            <option value="redo">Redo history</option><option value="scheduler">Session admission</option>
-          </select></label>
-          <label id="engine-index-label" hidden><span id="engine-label">Index name</span><input id="engine-index" maxlength="128" placeholder="Name from Catalog"></label>
-          <button class="primary">Refresh</button>
-        </form>
-        <div class="result-content" id="engine-data" aria-live="polite"></div>
-        <div class="actions" id="engine-pager"><button id="engine-prev">Previous</button>
-          <span id="engine-position"></span><button id="engine-next">Next</button></div>
+        <div class="actions" id="tools"></div>
+      </div>
+      <section id="overview-view" class="workspace">
+        <div id="metrics" class="metrics"></div>
+        <div class="dashboard">
+          <article>
+            <div class="bar">
+              <h2 data-icon="flow">System map</h2>
+              <span class="tag">Standalone</span>
+            </div>
+            <div id="map" class="dots">
+              <svg viewBox="0 0 640 264" preserveAspectRatio="none" aria-hidden="true" class="wires">
+                <path
+                  d="M150 132H490 M320 132H400Q420 132 420 112V68Q420 48 440 48H492 M400 132Q420 132 420 152V196Q420 216 440 216H492"
+                />
+                <path
+                  class="trace"
+                  d="M150 132H490 M320 132H400Q420 132 420 112V68Q420 48 440 48H492 M400 132Q420 132 420 152V196Q420 216 440 216H492"
+                />
+              </svg>
+              <button id="native" class="ghost" title="Native SQL server telemetry">
+                <svg viewBox="0 0 182 160" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="top" x2="1" y2="1">
+                      <stop stop-color="#76ffda" />
+                      <stop offset="1" stop-color="#0ba99e" />
+                    </linearGradient>
+                    <linearGradient id="side">
+                      <stop stop-color="#178d87" />
+                      <stop offset=".49" stop-color="#156461" />
+                      <stop offset=".5" stop-color="#124c52" />
+                      <stop offset="1" stop-color="#0d3746" />
+                    </linearGradient>
+                    <g id="layer" stroke="#53d8c6" stroke-width="1.1" stroke-linejoin="round">
+                      <path fill="url(#side)" d="M22 42v17q0 4 6 7l57 28q6 3 12 0l57-28q6-3 6-7V42Z" />
+                      <path
+                        fill="#154e53"
+                        d="M26 37 85 8q6-3 12 0l59 29q9 5 0 10L97 76q-6 3-12 0L26 47q-9-5 0-10Z"
+                      />
+                      <path stroke="#b8fff0" stroke-width="3" d="M34 59l3 1.5m5 2.5 3 1.5m5 2.5 3 1.5" />
+                      <path stroke="#32baad" d="M107 78v6m5-9v6m5-8v6m5-9v6m5-8v6m5-9v6m5-8v6m5-9v6" />
+                    </g>
+                  </defs>
+                  <path stroke="currentColor" opacity=".32" fill="none" d="M1 110 91 66l90 44-90 44Z" />
+                  <use href="#layer" y="52" />
+                  <use href="#layer" y="26" />
+                  <use href="#layer" />
+                  <path
+                    fill="url(#top)"
+                    stroke="#9cfde4"
+                    d="M26 37 85 8q6-3 12 0l59 29q9 5 0 10L97 76q-6 3-12 0L26 47q-9-5 0-10Z"
+                  />
+                  <path
+                    fill="none"
+                    stroke="#096a65"
+                    stroke-width="4"
+                    d="M68 41l23-11 23 11-23 11ZM68 49l23 11 23-11"
+                  />
+                </svg>
+                Native server
+              </button>
+              <button data-go="query" data-icon="query">Studio</button>
+              <button data-go="engine" data-icon="layers">Storage</button>
+              <button data-go="tree" data-icon="tree">Indexes</button>
+              <button data-go="recovery" data-icon="history">Redo log</button>
+            </div>
+            <button id="raft-link" class="bar" data-icon="cluster" data-go="cluster">
+              Raft cluster <span id="raft-summary"></span><i data-icon="right"></i>
+            </button>
+          </article>
+          <article>
+            <div class="bar"><h2 data-icon="bolt" id="quick-title">Quick queries</h2></div>
+            <div id="quick"></div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2 data-icon="table">Tables</h2>
+              <button data-go="catalog">Explore all ↗</button>
+            </div>
+            <div id="overview-tables"></div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2 data-icon="pulse">Recovery activity</h2>
+              <button data-go="recovery">View log ↗</button>
+            </div>
+            <div id="activity"></div>
+          </article>
+        </div>
       </section>
-    </section>
-    <section id="catalog-view" class="workspace" hidden>
-      <div class="title"><div><h1>Catalog</h1><p>Inspect committed table schemas and indexes.</p></div><button id="catalog-refresh">Refresh</button></div>
-      <div class="catalog-grid"><section class="panel"><div class="panel-heading">Tables</div><div id="tables" class="result-content"></div></section>
-      <section class="panel"><div class="panel-heading" id="schema-name">Schema and indexes</div><div id="schema" class="result-content subtle">Choose a table.</div></section></div>
-    </section>
-    <section id="cluster-view" class="workspace" hidden>
-      <div class="title"><div><h1>Replicas</h1><p>Inspect live roles, application progress, and replicated rows.</p></div><button id="cluster-refresh">Refresh</button></div>
-      <div id="nodes" class="nodes" aria-live="polite"></div>
-      <section class="panel">
-        <div class="panel-heading">Read replicated data</div>
-        <form id="replica-form" class="actions read-form"><label>Node <select id="replica-port" required></select></label>
-          <label>Input <select id="replica-source"><option value="table">Table preview</option><option value="sql">SQL SELECT</option></select></label>
-          <label id="replica-table-field">Table <input id="replica-table" required pattern="[a-z_][a-z_0-9]{0,62}" placeholder="items"></label>
-          <label id="replica-sql-field" hidden>Statement <input id="replica-sql" disabled placeholder="SELECT * FROM items"></label>
-          <label>Consistency <select id="consistency"><option value="local">Local · may be stale</option><option value="quorum">Quorum confirmed</option></select></label>
-          <button type="submit" class="primary">Read rows</button></form>
-        <div id="replica-rows" class="result-content subtle" aria-live="polite">Select a replica and table.</div>
+      <section id="query-view" class="workspace" hidden>
+        <div id="editor-grid">
+          <article id="side-schema">
+            <div class="bar">
+              <h2 data-icon="catalog">Explorer</h2>
+              <button title="Refresh catalog" id="reload-schema" data-icon="refresh"></button>
+            </div>
+            <div id="inline-catalog"></div>
+          </article>
+          <div>
+            <article>
+              <form id="query-form">
+                <div class="bar">
+                  <label for="sql" data-icon="query">Statement</label
+                  ><select id="samples" aria-label="Load a demo query" hidden></select>
+                  <button type="button" title="Copy SQL" id="copy-sql" data-icon="copy"></button
+                  ><button type="button" id="clear" title="Clear SQL" data-icon="clear"></button>
+                </div>
+                <div class="editor">
+                  <pre id="lines" aria-hidden="true"></pre>
+                  <pre id="highlight" aria-hidden="true"></pre>
+                  <textarea
+                    id="sql"
+                    wrap="off"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    placeholder="SELECT * FROM table_name LIMIT 25"
+                  ></textarea>
+                </div>
+                <input
+                  id="resize"
+                  type="range"
+                  aria-label="Editor height"
+                  min="120"
+                  max="650"
+                  step="10"
+                  value="230"
+                />
+                <div class="bar">
+                  <button class="primary" value="query" data-icon="play">Run query</button
+                  ><button value="plan">Explain</button><button value="analyze">Explain analyze</button
+                  ><kbd>⌘ / Ctrl ↵</kbd>
+                </div>
+              </form>
+            </article>
+            <article class="results">
+              <div class="bar">
+                <h2 data-icon="table">Results</h2>
+                <span id="query-status" role="status">Ready</span>
+              </div>
+              <div id="results"><p>Run a SELECT statement to see results here.</p></div>
+            </article>
+          </div>
+        </div>
       </section>
-    </section>
-  </main>
-</body>
+      <section class="workspace" id="catalog-view" hidden>
+        <article id="tables"></article>
+        <article id="schema"><p>Select a table to inspect its schema.</p></article>
+      </section>
+      <section class="workspace" id="plans-view" hidden><article id="plan"></article></section>
+      <section class="workspace" id="engine-view" hidden>
+        <div id="tabs" class="actions"></div>
+        <article>
+          <datalist id="indexes"></datalist>
+          <form class="bar read-form" id="inspect-form">
+            <label
+              >Inspect<select id="engine-kind">
+                <option value="pages">Physical pages</option>
+                <option value="frames">Buffer frames</option>
+                <option value="buffer">Buffer counters</option>
+                <option value="tree">B+ Tree</option>
+                <option value="slots">Heap slots</option>
+                <option value="sessions">Live sessions</option>
+                <option value="transactions">Transaction history</option>
+                <option value="recovery">Startup recovery</option>
+                <option value="redo">Redo history</option>
+                <option value="scheduler">Session admission</option>
+              </select></label
+            >
+            <label id="engine-index-label" hidden
+              ><span id="engine-label">Index name</span
+              ><input id="engine-index" maxlength="128" placeholder="Name from Catalog"
+            /></label>
+            <button class="primary">Refresh</button>
+          </form>
+          <div class="result-content" id="engine-data" aria-live="polite"></div>
+          <div class="bar" id="engine-pager">
+            <button id="engine-prev">Previous</button> <span id="engine-position"></span
+            ><button id="engine-next">Next</button>
+          </div>
+        </article>
+      </section>
+      <section class="workspace" id="cluster-view" hidden>
+        <div id="nodes" class="nodes" aria-live="polite"></div>
+        <section class="panel" id="replicated">
+          <div class="panel-heading">Read replicated data</div>
+          <form id="replica-form" class="bar read-form">
+            <label
+              >Node
+              <select id="replica-port" required></select
+            ></label>
+            <label
+              >Input
+              <select id="replica-source">
+                <option value="table">Table preview</option>
+                <option value="sql">SQL SELECT</option>
+              </select></label
+            >
+            <label id="replica-table-field"
+              >Table <input id="replica-table" required pattern="[a-z_][a-z_0-9]{0,62}" placeholder="items"
+            /></label>
+            <label id="replica-sql-field" hidden
+              >Statement <input id="replica-sql" disabled placeholder="SELECT * FROM items"
+            /></label>
+            <label
+              >Consistency
+              <select id="consistency">
+                <option value="local">Local · may be stale</option>
+                <option value="quorum">Quorum confirmed</option>
+              </select></label
+            >
+            <button type="submit" class="primary">Read rows</button>
+          </form>
+          <div id="replica-rows" class="result-content subtle" aria-live="polite">
+            Select a replica and table.
+          </div>
+        </section>
+      </section>
+    </main>
+    <aside id="inspector" hidden aria-label="Properties">
+      <div class="bar">
+        <h2 id="property-name">Inspector</h2>
+        <button id="close" title="Close inspector" data-icon="close"></button>
+      </div>
+      <div id="properties"></div>
+    </aside>
+    <footer>
+      <span id="state"></span><span id="context">Standalone</span><span id="updated"></span
+      ><span data-icon="lock">Read-only</span>
+    </footer>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div class="bar">
+        <h2 id="dialog-title"></h2>
+        <button id="dismiss" title="Close dialog" data-icon="close"></button>
+      </div>
+      <div id="options"></div>
+    </dialog>
+    <div id="notice" role="status"></div>
+  </body>
 </html>

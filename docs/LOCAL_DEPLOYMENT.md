@@ -53,7 +53,34 @@ make https
 
 This runs the supervisor directly with private temporary credentials, exercises both credential rejection and authenticated health checks, and restarts the SQL server and three replicas. The host test and Compose configuration check passed locally. Container execution needs a running Docker daemon and verification of mounted file permissions on the target host.
 
+## Interactive HTTPS check
+
+The 9decb52 host check used a disposable database, a temporary certificate for 127.0.0.1 and a client trust store scoped to that certificate. Missing and incorrect credentials both returned 401 with a Basic challenge for the homepage, telemetry, frame inspection and SQL. Correct credentials returned 200, including row 42 from the seeded table. The browser stopped at ERR_CERT_AUTHORITY_INVALID before a login prompt. No warning was bypassed.
+
+To finish the interactive check, stop any warehouse demo on port 7410. Use the private directory above with a matching certificate and key issued by a development CA already trusted by your test browser and valid for IP 127.0.0.1. Keep the password in a password manager. If the browser reports a certificate problem, stop and correct trust or the IP identity first.
+
+From the repository root in the same shell run the following. This creates new local data outside the checkout.
+
+```sh
+make build
+export STRATADB_DATA="$(mktemp -d)"
+export STRATADB_CONTAINER=0
+unset STRATADB_CLUSTER_ID
+PATH="$PWD/build-release:$PATH" python3 deploy/local.py
+```
+
+In a second terminal seed that disposable server using `python3 tests/deployment_probe.py seed single` from the same checkout. This assumes the test supervisor owns port 7432. Never run the seed against an existing database.
+
+1. Open https://127.0.0.1:7410 in a fresh browser profile. Cancel the prompt and check for 401 in the Network panel. Repeat with a wrong password.
+2. Sign in as studio using the temporary password. Run `SELECT id FROM durable` and expect 42. Open Engine → Buffer frames and inspect a resident frame.
+3. Reload and record whether credentials were reused. Open the telemetry endpoint in a separate clean profile with no saved passwords. Expect a new challenge before data appears.
+4. Basic authentication has no Studio logout endpoint. Browsers may cache credentials across tabs or reloads. Close the isolated profile to end the test. For credential rotation, stop the supervisor, replace the private credentials file and restart. Check the old password is rejected.
+
+Stop the supervisor with Ctrl+C. Retain data only if needed. Keep certificates and passwords outside the project.
+
 ## Runtime verification boundaries
+
+[Hosted container verification](https://github.com/avaiyadharm/StrataDB/actions/runs/50033686051/job/154237693342) passed again for `9decb52` in both modes.
 
 [Hosted Linux execution](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047/job/154192311096) passed at `f444a1f`. The two projects reached healthy status at startup and after restart. The probe checks UID 10001 and file readability. The Dockerfile specifies GID 10001. Invalid credentials and certificate rejection were exercised separately in the host smoke test.
 

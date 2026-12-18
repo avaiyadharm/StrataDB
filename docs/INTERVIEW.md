@@ -1,6 +1,8 @@
 # Explaining StrataDB
 
-**Short introduction.** I built a C++20 relational database from disk pages through SQL execution and local replication. The most interesting failure case was a client losing its reply after a commit. The replicated batch stores a receipt with the data and applied index, so a retry using the same identity can recover the result. A snapshot has to preserve that receipt too.
+## 30-second introduction
+
+I built a C++20 relational database from disk pages through SQL execution and local replication. The most interesting failure case was a client losing its reply after a commit. The replicated batch stores a receipt with the data and applied index, so a retry using the same identity can recover the result. A snapshot has to preserve that receipt too.
 
 | Topic and implementation | Explanation and trade-off |
 | --- | --- |
@@ -17,15 +19,18 @@
 
 ## Resume entry
 
-```latex
-\textbf{StrataDB} \hfill \href{https://github.com/avaiyadharm/StrataDB}{GitHub}\\
-\textit{C++20, Python, SQL, Raft, TCP/IP, CMake, GitHub Actions}
-\begin{itemize}
-  \item Built a persistent relational engine with 4 KiB slotted pages, B+ Tree indexes, RAII buffer guards and cost-based SQL planning.
-  \item Implemented physical redo recovery, durable request deduplication and snapshot-assisted catch-up in a three-process Raft cluster.
-  \item Validated 53 local tests in Debug, Release and ASan/UBSan builds and measured 3.99$\times$ higher row throughput with four-row batches in a 60-row loopback experiment.
-\end{itemize}
-```
+**StrataDB | C++20, Python, SQL, Raft, CMake, GitHub Actions**
+
+- Built a C++20 relational engine with persistent slotted pages, B+ Trees, RAII buffer guards, LRU and CLOCK replacement.
+- Implemented cost-based SQL execution, concurrent readers and single-writer redo recovery. Indexed access cut median range latency from 3,833.62 to 68.11 µs on 6,000 rows.
+- Developed three-member Raft replication with durable retries and snapshot recovery. Verified 53 tests per hosted storage configuration and measured 4.07× row throughput with four-row batches on loopback.
+
+### Short version
+
+- Built a C++20 database with B+ Trees, page caching, cost-based SQL and physical redo recovery. Indexed range queries took 68 µs versus 3,834 µs for scans on 6,000 rows.
+- Implemented three-node Raft replication, retry deduplication and snapshot recovery. Passed 53 tests per macOS and Ubuntu storage configuration.
+
+[Measurement context](PORTFOLIO_BENCHMARKS.md#source-archive-recheck-at-f444a1f) · [Verification](FINAL_ENGINEERING_REPORT.md)
 
 ## Repository description
 
@@ -43,20 +48,52 @@ Replication runs in a separate three-process experiment. A particularly useful t
 
 ## Questions to rehearse
 
-**Why store a slot number instead of a byte offset in an index?** Compaction changes physical offsets. A slot supplies indirection. Forwarded rows may require another page read.
+Paths below are relative to `engine/src` unless they start with `tests/` or `examples/`.
 
-**What makes a range scan efficient?** After descending to the first matching leaf, the cursor follows leaf links until the upper bound. Retrieving scattered heap rows can still make a broad range expensive.
+### Storage and execution
 
-**What does the OS page cache change?** A buffer miss can hit the OS cache. Engine read counters alone cannot establish physical disk I/O. A successful buffered write also does not establish durable storage.
+**Why use pages?** `disk_manager.cpp` reads and writes fixed-size units. The same 4 KiB unit can be identified by page number, cached in one frame and restored from a redo image. Small records share a page.
 
-**Why pin and latch separately?** A pin keeps the frame resident. A latch coordinates access to its contents. RAII releases both on ordinary returns and exceptions.
+**How do variable-length records fit?** `Page` in `page.cpp` keeps slot metadata separate from payload bytes. Compaction changes offsets while preserving the page and slot identifier. `HeapFile` in `heap_file.cpp` can forward a growing row at the cost of another access.
 
-**How do you keep a writer from waiting behind an endless stream of new readers?** Admission queues later readers behind an already waiting writer. Existing readers still have to finish.
+**How does memory stay bounded?** `BufferPool` in `buffer_pool.cpp` maps resident pages to a limited set of frames. A miss needs a free or eligible frame. Dirty contents must be preserved before reuse. An engine miss may still hit the OS cache.
 
-**What if a crash occurs after some committed pages reach disk?** Recovery reapplies published page images. Repeating the same images is safe. The replay test opens the database a second time to confirm the redo has been retired.
+**Why pin and latch separately?** The guards in `buffer_pool.cpp` prevent eviction while a caller holds a page and coordinate access to its contents. LRU tracks recency. CLOCK gives referenced frames another chance. Neither can evict a pinned frame.
 
-**What if two of three replicas become unreachable?** One member cannot form a majority for a new commit. A client that lost its response must preserve the original request identity when retrying.
+**What happens during insertion?** In `b_plus_tree.cpp`, `BPlusTree::leaf_for` routes searches by separators. `insert_into` descends recursively and propagates a new sibling up when a node overflows. Leaf links preserve scan order. A root split requires a new root.
 
-**Why test retries after compaction?** The original log entry may be gone. Restoring the receipt with the database and applied position lets the new leader recognize a duplicate.
+**When is a scan cheaper?** In `sql.cpp`, a selective index range cuts candidate reads. With broad bounds the cost of visiting scattered heap records can dominate. In the 6,000-row example, residual filtering reduced 21 candidates to five answers. `plan.cpp` exposes the measured work.
 
-**When would you choose a nested loop?** A small input or a tight memory budget can make building a hash table unattractive. Compare actual row counts and memory costs before generalizing from a single join benchmark.
+**Why choose a hash join?** The executor in `sql.cpp` can build a hash table for equality matches and probe it instead of comparing every pair. Nested loops avoid that build cost and can be sensible with small inputs. Explain the trade-off using the separate 12,000-row comparison.
+
+**Can estimates be wrong?** Yes. Statistics gathered by ANALYZE can become stale or miss skew. Compare estimated access rows and cost in `plan.cpp` with the actual candidate and output counts from EXPLAIN ANALYZE.
+
+### Transactions and operating systems
+
+**What limits concurrency?** `Session` and `SessionScheduler` in `session.cpp` and `session_scheduler.hpp` admit overlapping readers or one exclusive writer. New readers queue behind a waiting writer. Long transactions therefore affect queue latency.
+
+**Where is the write-ahead boundary?** `database.cpp` holds changes privately, then publishes physical redo via `redo_log.cpp` before applying pages. Filesystem synchronization matters because buffered writes can return before storage is durable.
+
+**Why is replay idempotent?** `redo_log.cpp` restores the same committed images at the same locations. Repeating an image does not increment a counter twice. The inspection.replay test reopens again to check that completed recovery retires the redo.
+
+### Replication and failure testing
+
+**How does an election work?** `Node` in `raft_node.cpp` advances its term and requests votes. A candidate needs two votes in the fixed three-member configuration. Persisted term and vote state prevent a restart from granting another vote in the same term.
+
+**When does an entry commit?** The leader in `raft_node.cpp` tracks follower progress and checks the majority position against its current term before advancing commitment. A follower limits commitment to matched entries. Applying a committed command to the database is a separate step.
+
+**How does an offline follower catch up?** When the needed prefix has been compacted, the leader supplies a snapshot. `raft_snapshot.cpp` and `examples/replica.cpp` handle the verified generation and transfer. The follower resumes at the included boundary and replays the remaining suffix.
+
+**What if a reply is lost?** `DatabaseMachine` in `raft_database_machine.cpp` retains a receipt with the applied state. Retry the same client identity, sequence and batch. A new identity could be interpreted as a new command.
+
+**How do you test distributed failures?** `tests/raft_tests.cpp` exercises controlled schedules. `tests/snapshot_install.py` interrupts transfers and publication, restarts processes and checks recovery. Packet loss and process termination do not reproduce every hardware fault.
+
+### Engineering decisions
+
+**What do sanitizers prove?** The CMake sanitizer configuration instruments exercised paths for memory and undefined-behavior errors. `make tsan` targets ownership, admission and scheduler inspection. A passing run does not prove race freedom for every schedule.
+
+**What did simplicity cost?** The scheduler and private page changes in `session.cpp` and `database.cpp` make rollback and recovery easier to reason about. They also serialize writers and let slow readers delay updates.
+
+**How does this differ from a mature database?** The SQL subset in `sql.cpp`, the single-writer scheduler and the fixed membership in `raft_node.cpp` limit workload coverage. Studio protects its gateway. Native protocols assume trusted peers. The local benchmark supplies no cross-product comparison.
+
+**What would you investigate with six more months?** I would instrument `protocol.cpp` and the SDK around request serialization, server execution and decoding. I would alternate builds under controlled load to explain the observed lookup latency spread, then extend failure schedules in `tests/raft_tests.cpp`. These are proposals.

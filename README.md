@@ -2,13 +2,13 @@
 
 **A C++20 relational database with a live view into query execution, storage and recovery.**
 
-[![Storage](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml)
+[![Storage](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/storage.yml) [![Runtime](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml)
 
-[![Runtime](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml/badge.svg)](https://github.com/avaiyadharm/StrataDB/actions/workflows/runtime.yml)
+Trace a SQL query from a cost-based plan to the 4 KiB pages of a persistent B+ Tree. The standalone engine supports concurrent readers, one writer and physical redo recovery. A separate fixed three-member Raft experiment preserves retry receipts through snapshot installation. Studio provides read-only access to both.
 
-Run a SQL query, follow its execution plan and inspect the B+ Tree pages behind it. StrataDB pairs a C++20 relational engine with a read-only browser workspace and a three-process local Raft experiment.
+**Try it locally** — Run `make demo` from the repository root, open [Studio](http://127.0.0.1:7410), select **Warehouse totals** and click **Explain analyze**.
 
-[Studio walkthrough](docs/STUDIO.md) · [Local HTTPS deployment](docs/LOCAL_DEPLOYMENT.md) · [Snapshot recovery](docs/RAFT_SNAPSHOTS.md) · [Verification and limitations](docs/RELEASE_CHECKLIST.md)
+[Prerequisites](#run-the-warehouse-demo) · [Benchmarks](#measurements-and-scope) · [Architecture](ARCHITECTURE.md) · [Engineering report](docs/FINAL_ENGINEERING_REPORT.md) · [Recording guide](docs/DEMONSTRATION.md)
 
 ![Studio showing results from the warehouse database](docs/screenshots/warehouse.jpg)
 
@@ -23,10 +23,6 @@ flowchart TD
     SDK --> Cluster[Local Raft cluster]
     Cluster --> Member[Per-member database, log and snapshots]
 ```
-
-StrataDB implements persistent 4 KiB slotted pages, integer B+ Trees, cost-based SQL planning, physical redo recovery and snapshot-assisted Raft replication. The standalone server supports concurrent readers and one writer. The separate fixed three-member cluster supports a narrower SQL subset and durable retry receipts.
-
-[Four-minute demonstration](docs/DEMONSTRATION.md) · [Benchmark results](docs/PORTFOLIO_BENCHMARKS.md) · [Engineering report](docs/FINAL_ENGINEERING_REPORT.md)
 
 ## Run the warehouse demo
 
@@ -102,13 +98,22 @@ with connect(port=8818) as db:
 
 ## Verification and benchmarks
 
-At `f444a1f`, [Storage](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459207) passed 53/53 tests on both macOS and Ubuntu with sanitizers on and off. [Runtime](https://github.com/avaiyadharm/StrataDB/actions/runs/50020459047) passed both integration and container jobs. The [engineering report](docs/FINAL_ENGINEERING_REPORT.md) separates those results from local checks.
+At [`9decb52`](https://github.com/avaiyadharm/StrataDB/commit/9decb52140798fa5b27d5646348def42840320fd), [Storage](https://github.com/avaiyadharm/StrataDB/actions/runs/50033686041) passed 53/53 in each of four macOS and Ubuntu configurations with sanitizers on and off. [Runtime](https://github.com/avaiyadharm/StrataDB/actions/runs/50033686051) passed browser and SDK integration plus standalone and replicated Docker checks.
 
 Run `make benchmark` for three Release trials. Use `make https` to check authenticated startup and persistence on the host. See [deployment prerequisites](docs/LOCAL_DEPLOYMENT.md) before running `make docker`.
 
 ## Measurements and scope
 
-The local Release benchmark returned the same five rows in 57.82 µs with an index range and 3,631.57 µs with a forced scan. Those are medians of three 101-query trials on 6,000 rows. The [full evaluation](docs/PORTFOLIO_BENCHMARKS.md) includes memory, latency, replication, runtime overhead and raw evidence.
+Three local Release trials on an Intel MacBook Pro with concurrent build activity produced the following medians. Each comparison uses two StrataDB paths on the same workload.
+
+| Workload | Baseline | Alternative | Relative result |
+| --- | ---: | ---: | ---: |
+| Point lookup, 5,000 records | Scan 742.45 µs | B+ Tree 24.74 µs | 30.01× faster |
+| Range with residual filter, 6,000 records | Scan 3,833.62 µs | Index 68.11 µs | 56.29× faster |
+| Join, 12,000 rows and 250 labels | Nested loop 1,407.60 ms | Hash 78.92 ms | 17.84× faster |
+| Replication, 60 rows over loopback | Single 27.01 rows/s | Four-row batch 109.92 rows/s | 4.07× throughput |
+
+Capturing a 1,024-row snapshot took 9.38 ms and verifying it took 2.97 ms. [Methodology and raw data](docs/PORTFOLIO_BENCHMARKS.md#source-archive-recheck-at-f444a1f) describe the earlier source archive, trial counts and limitations.
 
 This is an experimental local system. The optional authenticated HTTPS gateway protects Studio. Native TCP and UDP endpoints require a trusted environment. There is no public multi-host deployment, dynamic membership or concurrent writing. The live Studio walkthrough ran in Chrome. Hosted Ubuntu ran both automated browser scripts and the standalone and replicated Docker checks. Local macOS Docker access and isolated Chrome launch remain restricted. See the [checklist](docs/RELEASE_CHECKLIST.md) for the exact tested configurations.
 

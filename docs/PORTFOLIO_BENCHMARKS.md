@@ -62,6 +62,10 @@ The 186.77 µs lookup median lies between the earlier 139.71 and 209.16 µs samp
 
 ## Source archive recheck at f444a1f
 
+The recheck used the f444a1f engine and was published in 9decb52. The later publication review reused the evidence without rerunning benchmarks. Earlier measurements above remain separate.
+
+Using the displayed medians, the sequential-to-index latency ratios were 30.01× for point lookup and 56.29× for the range. Hash join reduced elapsed time by 94.39% (17.84× ratio). Four-row batches increased row throughput by approximately 307% (4.07×). Snapshot creation and verification are different operations, so no speedup is inferred between them.
+
 [Raw output including storage counters](../benchmarks/results/release-f444a1f-macos.txt) · [Storage trace and lookup method](BENCHMARKS.md)
 
 A fresh source archive used the same Intel x86-64 MacBook Pro, macOS 26.6.2, Apple Clang 21.0.0, C++20 Release and Python 3.13.2. The only driver change was revision reporting for archives without Git metadata. Regression builds and tests shared the machine during this run. Use these results for reproducibility checks. The timing differences from the earlier run cannot be attributed to engine changes.

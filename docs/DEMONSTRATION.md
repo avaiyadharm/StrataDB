@@ -1,73 +1,36 @@
-# From a SQL query to disk and recovery
+# Four-minute StrataDB recording script
 
-Use a four-minute recording with two disposable environments. Keep personal paths and credentials outside the capture. These screenshots came from the running application. The video remains to be recorded.
+## Before recording
 
-## Prepare both terminals
+Use disposable data on a trusted local machine. Hide private paths and notifications. Prebuild from the repository root with `make build`. Prepare the README diagram, [measurements](PORTFOLIO_BENCHMARKS.md#source-archive-recheck-at-f444a1f), [Storage](https://github.com/avaiyadharm/StrataDB/actions/runs/50033686041) and [Runtime](https://github.com/avaiyadharm/StrataDB/actions/runs/50033686051) results in separate tabs.
 
-Before recording, run `make build` to finish compilation. Start the recording and run `make demo` from the repository root. Open the printed loopback URL. Once the build finishes, run the following in another terminal and open its separate URL in a second tab.
+Start the recovery fixture in its own terminal and open the printed URL in a second Studio tab. Leave the terminal waiting. This creates an interrupted and recovered standalone database and a separate three-process cluster.
 
 ```sh
 python3 tests/browser_acceptance.py build-release --serve
 ```
 
-The first tab uses standalone warehouse data. The second uses a recovered standalone database and a separate three-member local replica cluster. Leave both processes running during the recording.
+Start screen recording with Shift+Cmd+5 on macOS. Choose a window or area that includes both Studio tabs and the terminal. Keep the microphone on for narration. Pause on each result long enough to read it.
 
-## 0:00–0:35 · Check the rollback
+## 0:00–0:25 · Architecture
 
-Select **Product lookup** in the first tab. Run the query with Cmd+Enter or Ctrl+Enter.
+Show the README diagram and trace a path from Studio to storage.
+
+> I built StrataDB to answer two questions. How does a SQL query find its rows on disk? And what happens if a process stops halfway through a write? The standalone C++ engine handles SQL and recovery. A separate three-member Raft experiment explores replicated writes. Studio lets us inspect both through a read-only gateway.
+
+## 0:25–0:50 · Launch
+
+In a second terminal at the repository root run `make demo`. Open http://127.0.0.1:7410 and show **SQL server connected**. When using an already running demo, show the printed address instead of starting a duplicate. For a busy port use `make demo PORT=0` and open the new printed address.
+
+> This starts a temporary warehouse with 2,048 products across four categories. The setup commits the data, gathers statistics and rolls back one stock update. Each sample in this menu runs against the live database.
+
+## 0:50–1:30 · Access paths
+
+In **Query** select **Product lookup**, **Stock range** and **Stock scan** in turn. Run each with Cmd+Enter or Ctrl+Enter, then click **Explain analyze**. Use one statement at a time.
 
 ```sql
 SELECT id, item, quantity FROM inventory WHERE id = 102
 ```
-
-The seed transaction committed 2,048 products. A later update set this monitor's quantity to zero and rolled back. Show Monitor 0102 with 17 units, then open Explain analyze and point out the index lookup.
-
-## 0:35–1:25 · Follow the work
-
-Select **Warehouse totals** and run this query. Studio adds the EXPLAIN prefix when you choose a plan action.
-
-```sql
-SELECT c.category, SUM(i.quantity) AS units
-FROM inventory AS i JOIN categories AS c ON i.category_id = c.id
-GROUP BY c.category HAVING SUM(i.quantity) > 10000
-ORDER BY c.category
-```
-
-Read the four totals in order — Audio 25,585, Displays 25,502, Input 25,621 and Office 25,538. Select the hash join and compare its 2,048 matched rows with the four final groups. The view follows ordered native steps. Timing varies. **Stock range** returns IDs 101 through 105 via the index. **Stock scan** counts 2,028 products with positive stock.
-
-## 1:25–2:15 · Inspect storage
-
-Select inventory in Catalog. Use its index button to open the B+ Tree. Follow a branch to a leaf. Switch to physical pages, select a heap page and inspect slots. Show how directory offsets locate records inside 4 KiB pages. Open Frames and explain why pinned frames cannot be evicted. Inspection itself can warm the buffer pool.
-
-## 2:15–3:00 · Show recovery
-
-Switch to the second tab. Open the recovery view and show the replayed pages from a process interrupted after durable redo publication. The captured run replayed two pages. Use the printed index name for the larger tree. The first response is capped at 256 nodes. Expand a subtree to see more. Show a transaction event and distinguish it from the current session list.
-
-## 3:00–3:45 · Check the replicas
-
-Show the leader, both followers and the leader's compacted boundary. Run `SELECT * FROM stock` in the replica query view. The committed batch created row (1, 42). The warehouse is independent. Press Return once in the second terminal and wait for Studio to report the standalone disconnect. Press Return again to close the remaining fixture. Stop the first demo with Ctrl+C.
-
-## 3:45–4:00 · Explain the limits
-
-Show the [local measurements](PORTFOLIO_BENCHMARKS.md) with the workload sizes. The replicated experiment has fixed membership and uses loopback. For a longer technical demonstration, run the checks below to show crash replay, follower catch-up and interrupted transfer separately.
-
-```sh
-ctest --test-dir build-release -V -R '^inspection\.(scheduler|replay|tree)$'
-STRATADB_TEST_INSTALL_TIMING=1 ctest --test-dir build-release -V -R '^replication\.(install|cancel)$'
-```
-
-## Narration cues
-
-- **Opening.** “I built StrataDB to see what happens between a SQL statement and a durable page. This command starts a temporary warehouse. The monitor has 17 units because the attempted update rolled back.”
-- **Query.** “The point lookup follows an index. Now watch 2,048 joined rows become four category totals. I can select each step to compare estimated and measured rows.”
-- **Storage.** “This branch points to real leaf pages. Inside a heap page the slot directory locates records. A pinned frame has to stay resident.”
-- **Recovery.** “I switched to a database that was interrupted after publishing redo. This panel reports what startup actually replayed.”
-- **Replication.** “These are separate local processes. A committed batch stored 42 units. The snapshot boundary tells us where the leader compacted its history.”
-- **Closing.** “All four hosted storage configurations passed 53 tests each. On a separate 6,000-row workload the index visited 21 candidates for the same five rows as the scan. These are local measurements.”
-
-## Exact supplementary queries
-
-Run these on the warehouse tab. Select Explain analyze separately for each statement.
 
 ```sql
 SELECT id, item, quantity FROM inventory WHERE id >= 101 AND id <= 105 ORDER BY id
@@ -76,6 +39,57 @@ SELECT id, item, quantity FROM inventory WHERE id >= 101 AND id <= 105 ORDER BY 
 ```sql
 SELECT COUNT(*) AS products FROM inventory WHERE quantity > 0
 ```
+
+Expect Monitor 0102 with 17 units, five ordered IDs 101–105 and a count of 2,028. Point to index_lookup, index_range and sequential_scan respectively.
+
+> The first query can locate one product through its primary key. With two bounds the engine can walk a range in key order. The last query asks about stock across the warehouse. The plan scans the table, and 2,028 products have positive quantities. These row counts and the chosen access paths come from the engine.
+
+## 1:30–2:00 · Join
+
+Select **Warehouse totals**, run it and open **Explain analyze**. Select the hash join. Show the benchmark table briefly for the separate nested-loop comparison.
+
+```sql
+SELECT c.category, SUM(i.quantity) AS units
+FROM inventory AS i JOIN categories AS c ON i.category_id = c.id
+GROUP BY c.category HAVING SUM(i.quantity) > 10000
+ORDER BY c.category
+```
+
+Expect Audio 25,585, Displays 25,502, Input 25,621 and Office 25,538.
+
+> Here the engine joins inventory to categories and groups the matches into four totals. A hash join spends memory building a lookup structure. In a separate 12,000-row benchmark it took about 79 milliseconds, compared with 1,408 milliseconds for nested loops. This warehouse screen shows the selected plan only.
+
+## 2:00–2:40 · Storage
+
+Open **Catalog → inventory → Inspect** on the displayed primary index. Select a leaf below the branch. In **Engine**, choose **Physical pages**, a heap page and **Inspect slots**. Switch to **Buffer frames**. Use the visible IDs, which may vary.
+
+> An internal B+ Tree page routes a lookup to a leaf. A matching entry identifies a heap page and a slot. The slot directory lets the engine move record bytes while keeping the reference stable. These pages are four kibibytes each. In memory, a guard pins the frame during access. Look at the pin count and eviction eligibility here. Inspection can itself bring pages into memory.
+
+## 2:40–3:05 · Recovery
+
+Briefly show **Transaction history** in the warehouse. Switch to the fixture tab and open **Engine → Startup recovery**. The rehearsal reported complete, 8,280 bytes and two pages. Read the live values. The bounded event history may have rotated since startup.
+
+> The earlier update tried to set monitor stock to zero. Rolling it back left 17 units. This second database was deliberately interrupted after publishing redo. Startup recovered the committed page images. Reapplying an image is safe if a previous attempt had already written that page.
+
+## 3:05–3:35 · Replication
+
+Open **Replicas** on the fixture. Identify one leader and two followers. Show the leader’s snapshot index. Select the current leader under **Node**, **SQL SELECT** under **Input**, then **Quorum confirmed** and **Read rows**.
+
+```sql
+SELECT * FROM stock
+```
+
+Expect id 1 and quantity 42. The rehearsal elected node 3 with snapshot index 2. Elections can change the leader.
+
+> This separate cluster committed a batch that created the stock table and inserted one row. The leader compacted its history at this snapshot boundary. A lagging follower can install an image and replay the remaining entries. The quorum-confirmed read returns 42 units.
+
+## 3:35–4:00 · Evidence
+
+Show the two workflow summaries and the README benchmark table.
+
+> All four hosted storage configurations passed 53 tests each. Browser and container integration also passed. In a 60-row loopback trial series, batching four rows delivered about four times the row throughput. These measurements reflect local workloads. The engine allows one writer, and the replication experiment uses fixed membership.
+
+Stop recording. In the fixture terminal press Return once to disconnect SQL and again to stop the gateway and replicas. Stop the warehouse with Ctrl+C. Review the video for readable text and private information before sharing it.
 
 ## Studio gallery
 

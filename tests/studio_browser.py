@@ -28,6 +28,38 @@ CHECK = """
   const operator = await wait(".operator-flow li:last-child button");
   operator.click();
   if (!document.querySelector(".operator-details").textContent.includes("project")) throw Error("wrong step");
+  if (!document.querySelector("#outputs").textContent.includes("Execution plan")) throw Error("missing plan tab");
+  document.querySelector("#outputs button").click();
+  if (!(await wait("#results tbody")).textContent.includes("Monitor")) throw Error("lost rows");
+  if (!csvText(sheet.rows.data).includes("Monitor")) throw Error("lost CSV value");
+  // Release the first native response only after the second is rendered.
+  const nativeRequest = api;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let first = true;
+  api = async (path, body) => {
+    const pending = nativeRequest(path, body);
+    if (path === "/api/query" && first) {
+      first = false;
+      await gate;
+    }
+    return pending;
+  };
+  try {
+    const submit = value => {
+      edit("SELECT id FROM inventory WHERE id = " + value);
+      return form.onsubmit({preventDefault() {}});
+    };
+    const older = submit(1);
+    await submit(2);
+    release();
+    await older;
+    if (document.querySelector("#results tbody td:last-child").textContent !== "2")
+      throw Error("stale result");
+  } finally {
+    release();
+    api = nativeRequest;
+  }
   document.querySelector('[data-view="catalog"]').click();
   (await wait("#tables button")).click();
   await wait("#schema table");

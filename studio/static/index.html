@@ -11,7 +11,7 @@
   <body>
     <header>
       <div class="brand"><img src="/strata.svg" alt="" width="29" /><b>StrataDB</b><span>Studio</span></div>
-      <button id="collapse" title="Toggle navigation" data-icon="panel"></button>
+      <button id="collapse" aria-controls="nav" title="Toggle navigation" data-icon="panel"></button>
       <span class="environment"><i data-icon="database"></i> Local workspace</span>
       <span class="pill" id="health"
         ><span id="connection" aria-live="polite">Checking SQL server</span></span
@@ -19,7 +19,7 @@
       <button id="search" data-icon="search" title="Open command palette">
         <span>Search commands</span><kbd>⌘ K</kbd>
       </button>
-      <span class="readonly"><i data-icon="lock"></i>Read-only</span>
+
       <button id="theme" title="Switch theme" data-icon="sun"></button>
       <button id="settings" title="Settings" data-icon="settings"></button>
     </header>
@@ -132,6 +132,7 @@
           </article>
           <div>
             <article>
+              <div id="sheets" class="actions" role="group" aria-label="Statements"></div>
               <form id="query-form">
                 <div class="bar">
                   <label for="sql" data-icon="query">Statement</label
@@ -169,7 +170,7 @@
             </article>
             <article class="results">
               <div class="bar">
-                <h2 data-icon="table">Results</h2>
+                <div id="outputs" class="actions" role="group" aria-label="Query output"></div>
                 <span id="query-status" role="status">Ready</span>
               </div>
               <div id="results"><p>Run a SELECT statement to see results here.</p></div>
@@ -187,20 +188,6 @@
         <article>
           <datalist id="indexes"></datalist>
           <form class="bar read-form" id="inspect-form">
-            <label
-              >Inspect<select id="engine-kind">
-                <option value="pages">Physical pages</option>
-                <option value="frames">Buffer frames</option>
-                <option value="buffer">Buffer counters</option>
-                <option value="tree">B+ Tree</option>
-                <option value="slots">Heap slots</option>
-                <option value="sessions">Live sessions</option>
-                <option value="transactions">Transaction history</option>
-                <option value="recovery">Startup recovery</option>
-                <option value="redo">Redo history</option>
-                <option value="scheduler">Session admission</option>
-              </select></label
-            >
             <label id="engine-index-label" hidden
               ><span id="engine-label">Index name</span
               ><input id="engine-index" maxlength="128" placeholder="Name from Catalog"
@@ -246,7 +233,7 @@
             <button type="submit" class="primary">Read rows</button>
           </form>
           <div id="replica-rows" class="result-content subtle" aria-live="polite">
-            Select a replica and table.
+            Local reads may be stale. Choose the leader for a quorum-confirmed read.
           </div>
         </section>
       </section>

@@ -129,6 +129,8 @@ syncMenu();
 function drawer(on) {
   body.classList.toggle("drawer", on);
   $("shade").hidden = !on;
+  if (on) $("nav").querySelector('[aria-current="page"]')?.focus();
+  else if (compact.matches && $("nav").contains(document.activeElement)) $("collapse").focus();
   syncMenu();
 }
 $("collapse").onclick = () =>
@@ -156,17 +158,29 @@ const kinds = {
 let current,
   inspectionRequest = 0,
   clusterRequest = 0,
-  inspectOffset = 0,
-  lastPlan,
-  lastSQL;
+  inspectOffset = 0;
 const dialog = $("dialog"),
-  nativeKind = $("engine-kind");
+  labels = {
+    pages: "Physical pages",
+    frames: "Buffer frames",
+    buffer: "Buffer counters",
+    tree: "B+ Tree",
+    slots: "Heap slots",
+    sessions: "Live sessions",
+    transactions: "Transaction history",
+    recovery: "Startup recovery",
+    redo: "Redo history",
+    scheduler: "Session admission",
+  };
+let activeKind, inspectorOrigin;
 function closeInspector() {
+  if ($("inspector").contains(document.activeElement)) inspectorOrigin?.focus({ preventScroll: true });
   $("inspector").hidden = true;
   body.classList.remove("inspecting");
 }
 $("close").onclick = closeInspector;
 function details(name, data, ...extras) {
+  if (!$("inspector").contains(document.activeElement)) inspectorOrigin = document.activeElement;
   $("property-name").textContent = name;
   const dl = el("dl");
   for (const [key, value] of Object.entries(data)) {
@@ -179,6 +193,7 @@ function details(name, data, ...extras) {
   $("properties").replaceChildren(dl, ...extras);
   $("inspector").hidden = false;
   body.classList.add("inspecting");
+  if (compact.matches) $("close").focus({ preventScroll: true });
 }
 function navigate(name, kind, index = "", offset = 0) {
   if (["tree", "frames"].includes(name)) {
@@ -186,6 +201,7 @@ function navigate(name, kind, index = "", offset = 0) {
     name = "engine";
   }
   const [title, description] = modes[name];
+  leaveFocus();
   current = name;
   inspectionRequest++;
   clusterRequest++;
@@ -209,6 +225,7 @@ function navigate(name, kind, index = "", offset = 0) {
     overview();
   }
   if (name === "query") {
+    requestAnimationFrame(() => results.querySelector(".canvas")?.reframe());
     tools.append(
       button(
         "Explorer",
@@ -218,6 +235,10 @@ function navigate(name, kind, index = "", offset = 0) {
         "panel",
       ),
     );
+    tools.append(
+      button("History", openHistory, "history"),
+      button("Focus editor", () => focusPanel($("query-view"))),
+    );
     if (!catalogLoaded) loadCatalog();
   }
   if (name === "catalog") {
@@ -226,13 +247,15 @@ function navigate(name, kind, index = "", offset = 0) {
   }
   if (name === "plans") {
     tools.append(open);
-    if (lastPlan) drawPlan($("plan"), lastPlan);
+    if (sheet.plan) drawPlan($("plan"), sheet.plan.data.plan, sheet.plan.statement);
     else signal($("plan"), "Choose Explain or Explain analyze in SQL workspace to load a plan.");
   }
   if (kinds[name]) {
-    nativeKind.value = kind || kinds[name][0];
+    activeKind = kind || kinds[name][0];
     $("engine-index").value = index ?? "";
-    if (nativeKind.value === "tree" && index === "") $("engine-index").value = indexNames()[0] || "";
+    if (activeKind === "tree" && index === "")
+      $("engine-index").value =
+        lastIndex || schemas.get(chosen)?.indexes.rows[0]?.[0] || indexNames()[0] || "";
     inspectEngine(offset);
   }
   if (name === "cluster") {
@@ -278,7 +301,12 @@ function panelSize(name, label, min, max, value) {
 }
 const explorerSize = panelSize("explorer", "Explorer width", 175, 330, 235);
 const inspectorSize = panelSize("side", "Inspector width", 245, 410, 300);
-if (matchMedia("(max-width:720px)").matches) $("side-schema").hidden = true;
+const phone = matchMedia("(max-width:720px)");
+function adaptEditor() {
+  $("side-schema").hidden = phone.matches;
+}
+phone.addEventListener("change", adaptEditor);
+adaptEditor();
 function preferences() {
   const size = el("input");
   size.type = "range";
@@ -295,6 +323,10 @@ function preferences() {
     group("SQL font size", size),
     explorerSize,
     inspectorSize,
+    button(body.classList.contains("dense") ? "Use comfortable rows" : "Use compact rows", () => {
+      density(!body.classList.contains("dense"));
+      dialog.close();
+    }),
     button("Toggle theme", $("theme").onclick, "sun"),
     el(
       "p",
@@ -434,6 +466,7 @@ async function overview() {
     optional(api("/api/cluster")),
   ]);
   if (id !== overviewID || current !== "overview") return;
+  $("subtitle").textContent = "Standalone · sampled " + time() + " · refresh for latest data";
   const counters = buffer?.[0],
     total = counters?.hits + counters?.misses;
   const hit = total ? ((counters.hits / total) * 100).toFixed(1) + "%" : "—";
@@ -629,22 +662,32 @@ function showSchema(name) {
   top.classList.add("bar");
   target.replaceChildren(
     top,
-    table(schema.columns, schema.rows, (cell, v, i, row) => {
-      if (!i)
-        cell.replaceChildren(
-          button(
-            v,
-            () =>
-              details(
-                v,
-                Object.fromEntries(schema.columns.map((c, j) => [c, schema.rows[row.sectionRowIndex][j]])),
-                button("Copy column", () => copy(v), "copy"),
-              ),
-            schema.rows[row.sectionRowIndex][4] ? "key" : null,
-            "ghost",
-          ),
-        );
-    }),
+    table(
+      ["Column", "Type", "Nullable", "Primary key", "Unique"],
+      schema.rows.map(([field, type, length, nullable, pk, unique]) => [
+        field,
+        length > 0 && /char/i.test(type) ? type + "(" + length + ")" : type,
+        nullable ? "Allowed" : "Required",
+        pk ? "Primary" : "—",
+        unique ? "Unique" : "—",
+      ]),
+      (cell, v, i, row) => {
+        if (!i)
+          cell.replaceChildren(
+            button(
+              v,
+              () =>
+                details(
+                  v,
+                  Object.fromEntries(schema.columns.map((c, j) => [c, schema.rows[row.sectionRowIndex][j]])),
+                  button("Copy column", () => copy(v), "copy"),
+                ),
+              schema.rows[row.sectionRowIndex][4] ? "key" : null,
+              "ghost",
+            ),
+          );
+      },
+    ),
     el("h3", "Indexes"),
   );
   if (!indexes.rows.length) target.append(el("p", "No indexes"));
@@ -657,9 +700,198 @@ const sql = $("sql"),
   form = $("query-form"),
   results = $("results"),
   statusLine = $("query-status");
-let requestID = 0,
-  displayed,
-  report;
+
+// Statements and responses are confined to this page's lifetime.
+const sheets = [],
+  recent = [];
+let sheet,
+  serial = 0,
+  focusTarget,
+  focusReturn,
+  lastIndex;
+function leaveFocus() {
+  if (!focusTarget) return;
+  focusTarget.classList.remove("expanded");
+  const leaving = focusTarget;
+  requestAnimationFrame(() => leaving.reframe?.());
+  focusTarget.querySelector(".exit-focus")?.remove();
+  focusTarget = null;
+  focusReturn?.focus({ preventScroll: true });
+}
+function focusPanel(panel) {
+  if (focusTarget) return leaveFocus();
+  focusReturn = document.activeElement;
+  focusTarget = panel;
+  const exit = button("Exit focus", leaveFocus, "close", "exit-focus");
+  panel.classList.add("expanded");
+  panel.prepend(exit);
+  exit.focus();
+}
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (
+      e.key === "Escape" &&
+      !dialog.open &&
+      !body.classList.contains("inspecting") &&
+      !body.classList.contains("drawer")
+    )
+      leaveFocus();
+  },
+  true,
+);
+function density(compact) {
+  body.classList.toggle("dense", compact);
+  pref("density", compact ? "compact" : "comfortable");
+}
+density(pref("density") === "compact");
+function newSheet(value = "") {
+  const next = { label: "Query " + ++serial, text: value, pane: "Results", generation: 0 };
+  sheets.push(next);
+  switchSheet(next);
+}
+function switchSheet(next) {
+  if (sheet) sheet.text = sql.value;
+  sheet = next;
+  closeInspector();
+  sql.value = next.text;
+  highlight();
+  renderSheets();
+  renderOutput();
+}
+function renderSheets() {
+  const tabs = sheets.map((item) => {
+    const b = button(item.label, () => {
+      switchSheet(item);
+      $("sheets").querySelector("[aria-pressed=true]").focus();
+    });
+    b.title = item.label;
+    b.setAttribute("aria-pressed", item === sheet);
+    return b;
+  });
+  const strip = el("div", undefined, "sheet-list");
+  strip.append(...tabs);
+  $("sheets").replaceChildren(
+    strip,
+    button("+ New", () => {
+      newSheet();
+      sql.focus();
+    }),
+    button("Rename", () => {
+      const name = el("input");
+      name.maxLength = 40;
+      name.value = sheet.label;
+      name.setAttribute("aria-label", "Query name");
+      const save = button("Save", () => {
+        if (name.value.trim()) {
+          sheet.label = name.value.trim();
+          dialog.close();
+          renderSheets();
+          $("sheets").querySelector("[aria-pressed=true]").focus();
+        }
+      });
+      name.onkeydown = (e) => {
+        if (e.key === "Enter") save.click();
+      };
+      modal("Rename query", name, save);
+      name.select();
+    }),
+    button("Close tab", () => {
+      const i = sheets.indexOf(sheet);
+      sheet.generation++;
+      sheets.splice(i, 1);
+      if (sheets.length) switchSheet(sheets[Math.max(0, i - 1)]);
+      else newSheet();
+    }),
+  );
+  const active = strip.querySelector("[aria-pressed=true]");
+  strip.scrollLeft = active.offsetLeft - strip.offsetLeft;
+}
+function openHistory() {
+  const list = el("div", undefined, "history-list");
+  for (const item of recent) {
+    const b = button("", () => {
+      dialog.close();
+      newSheet(item.statement);
+      sql.focus();
+    });
+    b.append(
+      el("code", item.statement.slice(0, 140)),
+      el("small", item.at + " · " + item.mode + " · " + item.report),
+    );
+    list.append(b);
+  }
+  if (!recent.length) signal(list, "No executions yet.");
+  modal(
+    "Query history",
+    el(
+      "p",
+      "Last 30 completed requests in this browser tab. Reloading clears history. Select a statement to reopen it without running it.",
+    ),
+    list,
+    button("Clear history", () => {
+      recent.length = 0;
+      dialog.close();
+    }),
+  );
+}
+function selectedRun() {
+  return sheet.pane === "Results" ? sheet.rows : sheet.pane === "Execution plan" ? sheet.plan : sheet.message;
+}
+function updateStatus() {
+  const run = selectedRun();
+  statusLine.textContent = sheet.running
+    ? "Running…"
+    : run
+      ? run.report + (run.statement === sql.value ? "" : " · earlier execution · editor changed")
+      : "Ready";
+}
+function renderOutput() {
+  $("outputs").replaceChildren(
+    ...["Results", "Execution plan", "Messages"].map((name) => {
+      const b = button(name, () => {
+        closeInspector();
+        sheet.pane = name;
+        renderOutput();
+      });
+      b.setAttribute("aria-pressed", sheet.pane === name);
+      return b;
+    }),
+  );
+  updateStatus();
+  const run = selectedRun();
+  if (sheet.running) return signal(results, "Waiting for the SQL server…");
+  if (!run)
+    return signal(
+      results,
+      sheet.pane === "Results"
+        ? "Run a SELECT statement to see results here."
+        : sheet.pane === "Messages"
+          ? "No messages yet."
+          : "Use Explain or Explain analyze to inspect a plan.",
+    );
+  const { data, statement } = run;
+  if (sheet.pane === "Messages") {
+    signal(results, run.error || run.report, !!run.error);
+    results.append(el("pre", statement, "source"));
+    return;
+  }
+  if (sheet.pane === "Execution plan") return drawPlan(results, data.plan, statement);
+  results.replaceChildren(
+    group(
+      el("small", "Preview limit · 64 rows"),
+      button(
+        "Copy rows",
+        () => copy(data.rows.map((r) => r.map((v) => v ?? "NULL").join("\t")).join("\n")),
+        "copy",
+      ),
+      button("CSV", () => exportGrid(data), "download"),
+    ),
+    resultGrid(data),
+  );
+  if (!data.rows.length) results.append(el("p", "No matching rows."));
+  if (statement !== sql.value) results.prepend(el("pre", statement, "source"));
+}
 function edit(value) {
   if (current !== "query") navigate("query");
   sql.value = value;
@@ -729,8 +961,8 @@ sql.onscroll = () => {
 };
 sql.oninput = () => {
   highlight();
-  if (displayed !== undefined)
-    statusLine.textContent = report + (displayed === sql.value ? "" : " · editor changed");
+  sheet.text = sql.value;
+  updateStatus();
 };
 sql.onclick = sql.onkeyup = highlight;
 sql.onkeydown = (e) => {
@@ -762,12 +994,14 @@ sql.onkeydown = (e) => {
     modal("Insert identifier", list);
   }
 };
-function exportGrid(data) {
-  const csv = [data.columns, ...data.rows]
+function csvText(data) {
+  return [data.columns, ...data.rows]
     .map((row) => row.map((v) => '"' + String(v ?? "").replaceAll('"', '""') + '"').join(","))
     .join("\r\n");
+}
+function exportGrid(data) {
   const link = el("a");
-  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  link.href = URL.createObjectURL(new Blob([csvText(data)], { type: "text/csv" }));
   link.download = "stratadb-preview.csv";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -826,48 +1060,50 @@ function resultGrid(data) {
 form.onsubmit = async (e) => {
   e.preventDefault();
   if (!sql.value.trim()) return sql.focus();
-  const id = ++requestID,
+
+  const tab = sheet,
+    generation = ++tab.generation,
     statement = sql.value,
-    start = performance.now(),
-    mode = e.submitter?.value || "query";
+    mode = e.submitter?.value || "query",
+    start = performance.now();
+  tab.text = statement;
+  tab.running = true;
   closeInspector();
-  statusLine.textContent = "Running";
-  signal(results, "Waiting for the SQL server…");
-  displayed = undefined;
+  renderOutput();
+  const run = { statement, mode, at: new Date().toLocaleString() };
   try {
     const data = await api("/api/query", { sql: statement, mode });
-    if (id !== requestID) return;
-    if (data.plan) {
-      lastSQL = statement;
-      lastPlan = data.plan;
-      drawPlan(results, lastPlan);
-      statusLine.textContent = "Execution plan";
-    } else {
-      const tools = group(
-        el("small", "Preview limit · 64 rows"),
-        button(
-          "Copy rows",
-          () => copy(data.rows.map((r) => r.map((v) => v ?? "NULL").join("\t")).join("\n")),
-          "copy",
-        ),
-        button("CSV", () => exportGrid(data), "download"),
-      );
-      results.replaceChildren(tools, resultGrid(data));
-      if (!data.rows.length) results.append(el("p", "No matching rows."));
-      statusLine.textContent = data.truncated ? "First 64 rows · truncated" : data.rows.length + " rows";
-    }
+    run.data = data;
+    run.report = data.plan
+      ? "Plan ready" +
+        (data.plan.actual?.emitted != null ? " · " + data.plan.actual.emitted + " emitted" : "")
+      : data.truncated
+        ? "First 64 rows · truncated"
+        : data.rows.length + " rows";
   } catch (err) {
-    if (id === requestID) {
-      statusLine.textContent = "Query failed";
-      signal(results, err.message, true);
-    }
+    run.error = err.message;
+    run.report = "Query failed";
   }
-  if (id === requestID) {
-    displayed = statement;
-    report = statusLine.textContent + " · round trip " + Math.round(performance.now() - start) + " ms";
-    statusLine.textContent = report + (sql.value === statement ? "" : " · editor changed");
+  if (tab.generation !== generation) return;
+  run.report += " · round trip " + Math.round(performance.now() - start) + " ms";
+  recent.unshift({ statement, mode, at: run.at, report: (run.error ? "" : "Success · ") + run.report });
+  recent.length = Math.min(30, recent.length);
+  tab.running = false;
+  tab.message = run;
+  if (run.error) tab.pane = "Messages";
+  else if (run.data.plan) {
+    tab.plan = run;
+    tab.pane = "Execution plan";
+  } else {
+    tab.rows = run;
+    tab.pane = "Results";
+  }
+  if (tab === sheet) {
+    renderOutput();
+    if (current === "plans" && run.data?.plan) drawPlan($("plan"), run.data.plan, statement);
   }
 };
+newSheet();
 
 // Native order is authoritative. Execution steps do not describe a join tree.
 function canvas(content) {
@@ -878,19 +1114,68 @@ function canvas(content) {
   const stage = el("div", undefined, "stage");
   stage.append(content);
   view.append(stage);
+
+  const tree = content.classList.contains("tree-graph");
   let scale = 1;
+  const level = el("small", "100%");
+  function center() {
+    const item = content.querySelector("[aria-pressed=true]") || content;
+    const a = item.getBoundingClientRect(),
+      b = view.getBoundingClientRect();
+    view.scrollBy(
+      a.left + a.width / 2 - b.left - view.clientWidth / 2,
+      a.top + a.height / 2 - b.top - view.clientHeight / 2,
+    );
+  }
   function zoom(v) {
     scale = Math.max(0.01, Math.min(v, 2));
     stage.style.zoom = scale;
+    level.textContent = Math.round(scale * 100) + "%";
+    center();
+  }
+  function fit(initial = false) {
+    if (!view.clientWidth) return;
+    if (tree) content.limitBranches?.(initial ? view.clientWidth : Infinity);
+    const factor = Math.min(
+      (view.clientWidth - 6) / stage.offsetWidth,
+      (view.clientHeight - 6) / stage.offsetHeight,
+      1,
+    );
+    zoom(initial ? Math.max(tree ? 0.82 : 0.76, factor) : factor);
   }
   const controls = group(
-    button("−", () => zoom(scale / 1.25)),
-    button("+", () => zoom(scale * 1.25)),
-    button("Fit", () => zoom(Math.min(1, (view.clientWidth - 8) / stage.offsetWidth))),
-    button("100%", () => zoom(1)),
+    button("−", () => zoom(scale / 1.2)),
+    level,
+    button("+", () => zoom(scale * 1.2)),
+    button("Fit", () => fit()),
+    button("Center", center),
+    button("Reset", () => fit(true)),
+    button("Expand", () => {
+      focusPanel(shell);
+      requestAnimationFrame(() => fit(true));
+    }),
   );
-  controls.children[0].title = "Zoom out";
-  controls.children[1].title = "Zoom in";
+  for (const [i, label] of [
+    [0, "Zoom out"],
+    [2, "Zoom in"],
+  ]) {
+    controls.children[i].title = label;
+    controls.children[i].setAttribute("aria-label", label);
+  }
+  const height = el("input");
+  height.type = "range";
+  height.min = 210;
+  height.max = 850;
+  height.value = tree ? 415 : 340;
+  height.setAttribute("aria-label", "Canvas height");
+  height.oninput = () => (view.style.height = height.value + "px");
+  controls.prepend(height);
+  view.onkeydown = (e) => {
+    if (e.key === "+") zoom(scale * 1.2);
+    if (e.key === "-") zoom(scale / 1.2);
+  };
+  shell.reframe = () => fit(true);
+  shell.center = center;
   view.onpointerdown = (e) => {
     if (e.target.closest("button") || e.pointerType === "touch") return;
     view.setPointerCapture(e.pointerId);
@@ -900,21 +1185,26 @@ function canvas(content) {
     view.onlostpointercapture = () => (view.onpointermove = null);
   };
   shell.append(controls, view);
-  requestAnimationFrame(() => {
-    if (!view.clientWidth) return;
-    if (content.classList.contains("tree-graph")) view.scrollLeft = (view.scrollWidth - view.clientWidth) / 2;
-    else if (view.clientWidth >= 600) controls.children[2].click();
-  });
+  requestAnimationFrame(shell.reframe);
   return shell;
 }
-function drawPlan(target, plan) {
+// Keep one observer for the live workspace rather than retaining detached diagrams.
+const layoutObserver = new ResizeObserver(([entry]) => {
+  if (previousWidth === entry.contentRect.width) return;
+  previousWidth = entry.contentRect.width;
+  for (const graph of document.querySelectorAll(".canvas")) if (graph.clientWidth) graph.reframe();
+});
+let previousWidth;
+const mainLayout = document.querySelector("main");
+layoutObserver.observe(mainLayout);
+function drawPlan(target, plan, statement) {
   const metrics = el("div", undefined, "stats");
   for (const [name, v] of Object.entries({
     "Estimated rows": plan.estimated_access_rows,
     Cost: plan.estimated_cost,
     "Rows scanned": plan.actual?.scanned,
     "Rows emitted": plan.actual?.emitted,
-    "Elapsed µs": plan.actual?.elapsed_microseconds,
+    "Native elapsed µs": plan.actual?.elapsed_microseconds,
     "Peak bytes": plan.actual?.memory_bytes,
   })) {
     if (v != null) {
@@ -948,6 +1238,7 @@ function drawPlan(target, plan) {
     op.append(el("small", "STEP " + (i + 1)), el("strong", step.operation.replaceAll("_", " ")));
     if (step.relation) op.append(el("code", step.relation));
     if (step.output_rows != null) op.append(el("span", step.output_rows + " rows out"));
+    op.dataset.operation = step.operation;
     op.className = /join/.test(step.operation)
       ? "violet"
       : /scan|index/.test(step.operation)
@@ -969,14 +1260,15 @@ function drawPlan(target, plan) {
     group(
       el("strong", "Execution order"),
       switcher,
-      button("Copy SQL", () => copy(lastSQL), "copy"),
+      button("Copy SQL", () => copy(statement), "copy"),
     ),
     metrics,
     graph,
     raw,
     info,
   );
-  if (target === $("plan")) target.prepend(el("pre", lastSQL, "source"));
+  if (target === $("plan") || statement !== sql.value) target.prepend(el("pre", statement, "source"));
+  if (statement !== sql.value) target.prepend(el("p", "Earlier execution · editor changed"));
   const first = flow.querySelector("button");
   if (first) {
     first.setAttribute("aria-pressed", "true");
@@ -1022,6 +1314,13 @@ function treeGraph(rows, index, select) {
       el("code", keys.length ? keys[0] + " … " + keys.at(-1) : "Empty"),
       el("small", "Depth " + row.depth + (row.next_leaf != null ? " → " + row.next_leaf : "")),
     );
+    node.dataset.page = row.page;
+    const ids = row.children ? row.children.split(", ") : [];
+    const outside = ids.filter((n) => !byPage.has(Number(n))).length;
+    if (ids.length)
+      node.append(el("small", ids.length + " children" + (outside ? " · " + outside + " outside view" : "")));
+    if (row.next_leaf != null)
+      node.lastElementChild.textContent = "Depth " + row.depth + " · Next leaf → " + row.next_leaf;
     box.append(node);
     const children = el("div", undefined, "children");
     for (const n of (row.children || "").split(", ")) {
@@ -1032,7 +1331,44 @@ function treeGraph(rows, index, select) {
     return box;
   }
   for (const r of rows) if (!visible.has(r.page)) diagram.append(branch(r));
-  return canvas(diagram);
+  // Frame a readable group of returned children. Fit reveals the entire metadata window.
+  const siblings = [...diagram.querySelectorAll(".children")];
+  diagram.limitBranches = (width) => {
+    const capacity = Math.max(1, Math.floor((width - 44) / 168));
+    let hidden = 0;
+    for (const group of siblings) {
+      const entries = Array.from(group.children);
+      const item = entries.findIndex((b) => b.querySelector("[aria-pressed=true]"));
+      const first = Math.max(0, Math.min(item - Math.floor(capacity / 2), entries.length - capacity));
+      entries.forEach((branch, i) => {
+        branch.hidden = i < first || i >= first + capacity;
+        branch.classList.toggle("first-edge", i === first);
+        branch.classList.toggle("last-edge", i === first + capacity - 1 || i === entries.length - 1);
+        if (branch.hidden) hidden++;
+      });
+    }
+    graph.querySelector(".coverage").textContent =
+      rows.length + " pages returned" + (hidden ? " · Fit shows all" : "");
+  };
+  const graph = canvas(diagram);
+  graph.querySelector(".actions").prepend(el("small", "", "coverage"));
+  const map = el("div", undefined, "node-map");
+  map.setAttribute("role", "group");
+  map.setAttribute("aria-label", "Returned pages in native order");
+  for (const r of rows) {
+    const tile = diagram.querySelector('[data-page="' + r.page + '"]');
+    const jump = button(String(r.page), () => {
+      tile.click();
+      graph.reframe();
+      if (!compact.matches) graph.querySelector(".viewport").focus({ preventScroll: true });
+      graph.center();
+    });
+    jump.title = (r.leaf ? "Leaf" : r.depth ? "Branch" : "Root") + " · Page " + r.page;
+    jump.className = r.leaf ? "teal" : r.depth ? "violet" : "blue";
+    map.append(jump);
+  }
+  graph.append(map);
+  return graph;
 }
 function inspectTiles(view, rows, index) {
   const grid = el("div", undefined, "engine-grid " + view),
@@ -1048,18 +1384,48 @@ function inspectTiles(view, rows, index) {
     const show = () =>
       details(
         view === "frames" ? "Frame " + r.frame : "Page " + r.page,
-        r,
+        view === "tree" ? { type: r.leaf ? "Leaf" : r.depth ? "Internal" : "Root", ...r } : r,
         ...(view !== "pages" && r.page != null ? [pageButton(r.page)] : []),
       );
     if (view === "tree") {
       const name = index.split("/")[0];
-      if (name !== index) actions.append(button("Return to root", () => chooseKind("tree", name)));
-      if (r.children)
-        r.children
-          .split(", ")
-          .forEach((n, i) =>
-            actions.append(button("Child " + n, () => chooseKind("tree", name + r.path + "/" + i))),
-          );
+      lastIndex = name;
+      const trail = group(button("Root · " + name, () => chooseKind("tree", name)));
+      trail.classList.add("trail");
+      let path = name;
+      for (const part of r.path.split("/").filter(Boolean)) {
+        path += "/" + part;
+        const target = path;
+        trail.append(button("› Child " + (Number(part) + 1), () => chooseKind("tree", target)));
+      }
+      trail.append(el("small", "Page " + r.page));
+      if (index !== name || inspectOffset)
+        trail.append(button("Return to root", () => chooseKind("tree", name)));
+      if (r.path && name + r.path !== index)
+        trail.append(button("Focus subtree", () => chooseKind("tree", name + r.path)));
+      const ids = r.children ? r.children.split(", ") : [];
+      if (ids.length) {
+        const choice = el("select");
+        choice.setAttribute("aria-label", "Child page");
+        ids.forEach((n, i) =>
+          choice.add(
+            new Option(
+              "Page " + n + (rows.some((v) => v.page === Number(n)) ? "" : " · outside view"),
+              String(i),
+            ),
+          ),
+        );
+        trail.append(
+          choice,
+          button("Open child", () => chooseKind("tree", name + r.path + "/" + choice.value), "right"),
+        );
+      }
+      graphic.querySelector(".trail")?.remove();
+      graphic.prepend(trail);
+      graphic
+        .querySelectorAll(".node-map button")
+        .forEach((b) => b.setAttribute("aria-pressed", b.textContent === String(r.page)));
+      if (tile.isConnected) requestAnimationFrame(() => graphic.center());
       detail.append(
         el("strong", "Page " + r.page + " · " + r.occupancy + " / " + r.capacity + " keys"),
         pageButton(r.page),
@@ -1068,7 +1434,9 @@ function inspectTiles(view, rows, index) {
       detail.append(el("strong", "Page " + r.page + " · " + r.type));
       if (r.type === "heap") {
         actions.append(button("Inspect slots", () => chooseKind("slots", String(r.page)), "layers"));
-        const bar = el("div", undefined, "bytes");
+        const bar = el("div", undefined, "bytes"),
+          legend = el("div", undefined, "byte-key");
+        let start = 0;
         for (const [label, length] of [
           ["Header", 32],
           ["Directory", r.free_start - 32],
@@ -1079,9 +1447,17 @@ function inspectTiles(view, rows, index) {
           seg.style.width = (100 * length) / 4096 + "%";
           seg.title = label + " · " + length + " bytes";
           bar.append(seg);
+          const part = el("div", label);
+          part.append(
+            el("strong", length + " B · " + ((100 * length) / 4096).toFixed(1) + "%"),
+            el("small", "[" + start + ", " + (start + length) + ")"),
+          );
+          legend.append(part);
+          start += length;
         }
         detail.append(
           bar,
+          legend,
           el(
             "small",
             "Header 0–31 · Directory from 32 · Free [" +
@@ -1118,11 +1494,16 @@ function inspectTiles(view, rows, index) {
     for (const r of rows) {
       const frame = view === "frames",
         title = frame ? "Frame " + r.frame : "Page " + r.page;
-      const label = frame ? (r.page == null ? "Empty" : "Page " + r.page) : r.type;
+      const label = frame ? (r.page == null ? "Empty" : "Page " + r.page) : r.type.replaceAll("_", " ");
       const tile = button("", () => select(r, tile));
       tile.append(el("strong", title), el("code", label));
       if (frame) {
-        const tags = [r.pins && "Pinned", r.dirty && "Dirty", r.evictable && "Eligible"].filter(Boolean);
+        const tags = [
+          r.pins && "Pinned",
+          r.dirty && "Dirty",
+          r.referenced && "Referenced",
+          r.evictable && "Eligible",
+        ].filter(Boolean);
         tile.append(el("small", tags.join(" · ")));
         tile.className = r.pins ? "amber" : r.dirty ? "violet" : r.evictable ? "teal" : "";
       } else tile.className = r.type === "heap" ? "blue" : r.type.startsWith("index") ? "violet" : "";
@@ -1133,23 +1514,74 @@ function inspectTiles(view, rows, index) {
     focusPage = undefined;
     graphic = grid;
   }
+  if (view === "frames") {
+    const states = {
+      All: () => true,
+      Empty: (r) => r.page == null,
+      Resident: (r) => r.page != null,
+      Pinned: (r) => r.pins > 0,
+      Dirty: (r) => r.dirty,
+      Referenced: (r) => r.referenced,
+      Eligible: (r) => r.evictable,
+    };
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Frame or page ID";
+    search.setAttribute("aria-label", search.placeholder);
+    const filters = group(search),
+      summary = el("small");
+    filters.classList.add("filters");
+    let state = "All";
+    function apply() {
+      const q = search.value.trim();
+      let count = 0;
+      rows.forEach((r, i) => {
+        const match = states[state](r) && (!q || [r.frame, r.page].some((v) => v != null && String(v) === q));
+        grid.children[i].hidden = !match;
+        if (match) count++;
+      });
+      summary.textContent = count + " of " + rows.length + " frames in this window · states overlap";
+      filters
+        .querySelectorAll("button")
+        .forEach((b) => b.setAttribute("aria-pressed", state === b.dataset.state));
+      if (selected?.hidden || !selected) {
+        closeInspector();
+        detail.replaceChildren();
+        selected?.setAttribute("aria-pressed", "false");
+        selected = null;
+        signal(detail, count ? "Choose a matching frame." : "No matching frames.");
+      }
+    }
+    for (const [label, test] of Object.entries(states)) {
+      const b = button(label + " " + rows.filter(test).length, () => {
+        state = label;
+        apply();
+      });
+      b.dataset.state = label;
+      filters.append(b);
+    }
+    filters.append(summary);
+    search.oninput = apply;
+    apply();
+    output.append(filters);
+  }
   output.append(graphic, detail, actions);
 }
 async function inspectEngine(offset = 0) {
   const id = ++inspectionRequest,
-    view = nativeKind.value,
+    view = activeKind,
     named = ["tree", "slots"].includes(view),
     index = named ? indexField.value.trim() : "";
   closeInspector();
   $("tabs").replaceChildren(
     ...kinds[current].map((k) => {
-      const b = button(Array.from(nativeKind.options).find((o) => o.value === k).textContent, () =>
-        chooseKind(k),
-      );
+      const b = button(labels[k], () => chooseKind(k));
       b.setAttribute("aria-pressed", view === k);
       return b;
     }),
   );
+  const selectedTab = $("tabs").querySelector("[aria-pressed=true]");
+  if (selectedTab) $("tabs").scrollLeft = selectedTab.offsetLeft - $("tabs").offsetLeft - 10;
   $("engine-index-label").hidden = !named;
   $("engine-label").textContent = view === "tree" ? "Index / child path" : "Heap page ID";
   if (view === "tree") {
@@ -1179,9 +1611,9 @@ async function inspectEngine(offset = 0) {
       output.append(
         group(
           el("b", s.readers + " readers"),
-          "Writer " + (s.writer ? "active" : "idle"),
-          s.waiting + " waiting",
-          s.admissions + " admissions",
+          el("span", "Writer " + (s.writer ? "active" : "idle")),
+          el("span", s.waiting + " waiting"),
+          el("span", s.admissions + " admissions"),
         ),
       );
     }
@@ -1199,10 +1631,29 @@ async function inspectEngine(offset = 0) {
         output.append(el("p", "Truncated to 256 nodes. Select a branch to open a child."));
       if (["pages", "tree", "frames"].includes(view)) inspectTiles(view, rows, index);
       if (["redo", "transactions", "recovery", "sessions"].includes(view)) {
+        output.append(
+          group(
+            el("strong", labels[view]),
+            el(
+              "small",
+              rows.length +
+                " in view" +
+                (rows[0].sequence != null
+                  ? " · sequence " + rows[0].sequence + " → " + rows.at(-1).sequence
+                  : ""),
+            ),
+          ),
+        );
         const events = el("div", undefined, "timeline");
         for (const r of rows) {
           const name = r.event || r.state || r.status || "Startup replay";
           const b = button(name.replaceAll("_", " "), () => details(name, r), "pulse", "line");
+          b.dataset.stage = name;
+          b.addEventListener("click", () =>
+            events
+              .querySelectorAll("button")
+              .forEach((other) => other.setAttribute("aria-pressed", other === b)),
+          );
           const meta =
             r.sequence != null ? "#" + r.sequence : r.session != null ? "Session " + r.session : "Startup";
           b.append(
@@ -1243,10 +1694,6 @@ $("inspect-form").onsubmit = (e) => {
   e.preventDefault();
   inspectEngine();
 };
-nativeKind.onchange = () => {
-  const v = nativeKind.value;
-  chooseKind(v, null);
-};
 $("engine-prev").onclick = () => inspectEngine(Math.max(0, inspectOffset - 32));
 $("engine-next").onclick = () => inspectEngine(inspectOffset + 32);
 
@@ -1255,6 +1702,7 @@ function replicaDetails(s, port) {
   const props = { port, ...replica, ...state };
   if (s.role === "leader") {
     for (const peer of peers) {
+      if (peer.node_id === replica.node_id) continue;
       const key = "Peer " + peer.node_id;
       props[key + " next / match"] = peer.next_index + " / " + peer.match_index;
       // Compare positions from one leader sample, never from separate polls.
@@ -1334,11 +1782,14 @@ async function cluster() {
           snap?.expected ? snap.received + "/" + snap.expected : "—",
         ]);
       }
+      card.addEventListener("click", () =>
+        graph.querySelectorAll(".node").forEach((node) => node.setAttribute("aria-pressed", node === card)),
+      );
       graph.append(card);
     }
     if (nodes.some((n) => String(n.port) === old && n.status)) choices.value = old;
     target.append(
-      group(stamp, button("Refresh roles", cluster, "refresh")),
+      group(stamp, el("small", choices.length + " / " + nodes.length + " responding")),
       graph,
       table(
         [

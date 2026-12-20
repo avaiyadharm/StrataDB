@@ -12,7 +12,7 @@ Trace a SQL query from a cost-based plan to the 4 KiB pages of a persistent B+ T
 
 ![Studio overview of the disposable warehouse](docs/screenshots/overview.jpg)
 
-[SQL workspace](docs/screenshots/warehouse.jpg) · [Studio controls and inspection limits](docs/STUDIO.md) · [Light theme](docs/screenshots/light.jpg) · [Mobile layout](docs/screenshots/mobile.jpg)
+[SQL workspace](docs/screenshots/warehouse.jpg) · [Integrated plan](docs/screenshots/integrated.jpg) · [B+ Tree](docs/screenshots/tree.jpg) · [Studio controls and inspection limits](docs/STUDIO.md) · [Light theme](docs/screenshots/light.jpg) · [Mobile layout](docs/screenshots/mobile.jpg)
 
 ```mermaid
 flowchart TD
@@ -30,7 +30,7 @@ flowchart TD
 
 Use Make, CMake 3.24 or later, a C++20 compiler and Python 3.10+ on macOS or Linux. From the repository root run `make demo`. This builds Release binaries in `build-release`, seeds 2,048 inventory rows and four categories, collects statistics and checks a rollback. Open [Studio](http://127.0.0.1:7410). Use `make demo PORT=0` to request a free port and follow the printed URL instead.
 
-Choose **Warehouse totals** and run it with Ctrl+Enter. **Explain analyze** shows how the join feeds four category totals. Open **Database explorer**, select **inventory** and click the primary index to follow a branch into a leaf. Ctrl+C stops the demo and discards its temporary data.
+Choose **Warehouse totals** and run it with Ctrl+Enter. **Explain analyze** opens the execution plan beside the statement. Switch back to **Results** to compare the four category totals. **+ New** opens a separate in-memory query tab. Open **Database explorer**, select **inventory** and click the primary index to follow a branch into a leaf. Ctrl+C stops the demo and discards its temporary data.
 
 ```sql
 SELECT id, item, quantity FROM inventory WHERE id = 102

@@ -46,7 +46,7 @@ Expect Monitor 0102 with 17 units, five ordered IDs 101–105 and a count of 2,0
 
 ## 1:30–2:00 · Join
 
-Select **Warehouse totals**, run it and open **Explain analyze**. Open **Execution plans**, select the hash join and click **Fit**. Show the benchmark table briefly for the separate nested-loop comparison.
+Select **Warehouse totals**, run it and open **Explain analyze**. Switch between **Results** and **Execution plan** beneath the editor. Open **Execution plans**, select the hash join and click **Fit**. Show the benchmark table briefly for the separate nested-loop comparison.
 
 ```sql
 SELECT c.category, SUM(i.quantity) AS units
@@ -61,7 +61,7 @@ Expect Audio 25,585, Displays 25,502, Input 25,621 and Office 25,538.
 
 ## 2:00–2:40 · Storage
 
-Open **Database explorer → inventory → Inspect** on the displayed primary index. Select a leaf below the branch. In **Storage engine**, choose **Physical pages**, a heap page and **Inspect slots**. Switch to **Buffer frames**. Use the visible IDs, which may vary.
+Open **Database explorer → inventory → Inspect** on the displayed primary index. Choose **Expand**, select a leaf from the numbered strip and compare its page and next-leaf identifiers. Exit focus and close the inspector. In **Storage engine**, choose **Physical pages**, a heap page and **Inspect slots**. Switch to **Buffer frames**. Use the visible IDs, which may vary.
 
 > An internal B+ Tree page routes a lookup to a leaf. A matching entry identifies a heap page and a slot. The slot directory lets the engine move record bytes while keeping the reference stable. These pages are four kibibytes each. In memory, a guard pins the frame during access. Look at the pin count and eviction eligibility here. Inspection can itself bring pages into memory.
 
@@ -93,12 +93,14 @@ Stop recording. In the fixture terminal press Return once to disconnect SQL and 
 
 ## Studio gallery
 
-These local captures show the redesigned interface. The subtree, startup recovery, phone and cluster images use the separate live test fixture. The linked hosted runs document the earlier build. For comparison see the [previous landing screen](screenshots/before.jpg) and [previous query layout](screenshots/before-query.jpg).
+These local captures show the redesigned interface. The subtree, startup recovery, mobile overview and cluster images use the separate live test fixture. The linked hosted runs document the earlier build. For comparison see the [previous landing screen](screenshots/before.jpg) and [previous query layout](screenshots/before-query.jpg).
 
 | Topic | Captures at 1440 × 960 |
 | --- | --- |
 | Workspace | [Overview](screenshots/overview.jpg) · [Editor](screenshots/editor.jpg) · [Light](screenshots/light.jpg) · [Mobile](screenshots/mobile.jpg) |
-| Query execution | [Warehouse](screenshots/warehouse.jpg) · [Plan](screenshots/plan.jpg) · [Catalog](screenshots/catalog.jpg) |
+| Comparison | [Previous SQL workspace](screenshots/previous-sql.jpg) · [Previous tree](screenshots/previous-tree.jpg) |
+| On a phone | [SQL results](screenshots/mobile-sql.jpg) · [Tree navigation](screenshots/mobile-tree.jpg) |
+| Query execution | [Warehouse](screenshots/warehouse.jpg) · [Integrated plan](screenshots/integrated.jpg) · [Plan](screenshots/plan.jpg) · [Catalog](screenshots/catalog.jpg) |
 | Physical layout | [Tree](screenshots/tree.jpg) · [Subtree](screenshots/subtree.jpg) · [Pages](screenshots/pages.jpg) · [Slots](screenshots/slots.jpg) · [Frames](screenshots/frames.jpg) |
 | Scheduling | [Sessions](screenshots/sessions.jpg) · [Transactions](screenshots/transactions.jpg) · [Admission](screenshots/admission.jpg) |
 | Durability | [Redo](screenshots/redo.jpg) · [Recovery](screenshots/recovery.jpg) · [Replicas](screenshots/replicas.jpg) |

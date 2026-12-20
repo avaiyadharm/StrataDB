@@ -23,7 +23,18 @@ def check(page, index):
         page.locator(f'button[data-view="{name}"]').click()
 
     def inspect(kind, expected):
-        page.select_option("#engine-kind", kind)
+        workspace, label = {
+            "frames": ("engine", "Buffer frames"),
+            "sessions": ("transactions", "Live sessions"),
+            "transactions": ("transactions", "Transaction history"),
+            "recovery": ("recovery", "Startup recovery"),
+            "tree": ("engine", "B+ Tree"),
+        }[kind]
+        view(workspace)
+        page.locator("#tabs").get_by_role("button", name=label, exact=True).click()
+        if kind == "tree":
+            page.fill("#engine-index", "")
+            page.locator("#engine-index").press("Enter")
         expect(page.locator("#engine-data")).to_contain_text(expected)
 
     expect(page.locator("#connection")).to_have_text("SQL server connected")
@@ -62,7 +73,22 @@ def check(page, index):
     page.click('button[value="analyze"]')
     page.locator(".operator-flow button").last.click()
     expect(page.locator(".operator-details")).to_contain_text("project")
+    page.keyboard.press("Escape")
     editor.fill("SELECT * FROM items WHERE id = -1")
+    expect(page.locator("#query-status")).to_contain_text("earlier execution")
+    page.get_by_role("button", name="+ New").click()
+    expect(editor).to_have_value("")
+    page.get_by_role("button", name="Rename", exact=True).click()
+    page.get_by_label("Query name").fill("Scratch")
+    page.get_by_label("Query name").press("Enter")
+    expect(page.locator("#sheets")).to_contain_text("Scratch")
+    page.get_by_role("button", name="Close tab").click()
+    expect(editor).to_have_value("SELECT * FROM items WHERE id = -1")
+    page.locator("#outputs").get_by_text("Results", exact=True).click()
+    expect(cell).to_have_text("9223372036854775807")
+    page.get_by_role("button", name="History", exact=True).click()
+    expect(page.locator(".history-list")).to_contain_text("9223372036854775807")
+    page.get_by_role("button", name="Clear history").click()
     page.click('button[value="query"]')
     expect(page.locator("#results")).to_contain_text("No matching rows")
     editor.fill("SELECT id\nFROM items")
@@ -81,9 +107,15 @@ def check(page, index):
     view("engine")
     expect(page.locator(".engine-detail")).to_contain_text("metadata")
     page.get_by_role("button", name="Page 1 heap", exact=True).click()
+    expect(page.locator(".byte-key")).to_contain_text("Directory")
     page.get_by_role("button", name="Inspect slots").click()
     expect(page.locator("#engine-data")).to_contain_text("directory_offset")
     inspect("frames", "evictable")
+    search_frame = page.get_by_placeholder("Frame or page ID")
+    search_frame.fill("9999999")
+    expect(page.locator(".engine-detail")).to_contain_text("No matching frames")
+    search_frame.fill("")
+    expect(page.locator(".frames button").first).to_be_visible()
     inspect("sessions", "queue_position")
     inspect("transactions", "opened")
     inspect("recovery", "complete")
@@ -91,13 +123,17 @@ def check(page, index):
     page.fill("#engine-index", index)
     page.locator("#engine-index").press("Enter")
     expect(page.locator("#engine-data")).to_contain_text("Truncated to 256")
-    page.locator('#engine-data .actions button:text("Child ")').first.click()
+    page.get_by_role("button", name="Expand", exact=True).click()
+    expect(page.locator(".canvas.expanded")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".canvas.expanded")).to_have_count(0)
+    page.get_by_role("button", name="Open child").click()
     expect(page.locator("#engine-data")).to_contain_text("Return to root")
     view("cluster")
     expect(page.locator("#nodes .node")).to_have_count(3)
     expect(page.locator("#nodes")).to_contain_text("leader")
     expect(page.locator("#nodes")).to_contain_text("Snapshot index")
-    for width in (1920, 1440, 1280, 768, 390):
+    for width in (1920, 1440, 1280, 1024, 768, 430, 390):
         page.set_viewport_size({"width": width, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.click("#collapse")

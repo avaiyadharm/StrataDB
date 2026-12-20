@@ -11,12 +11,32 @@ Run `make demo` and open [Studio](http://127.0.0.1:7410). Choose **Warehouse tot
 - **Overview** shows a snapshot of catalog, buffer, redo and replica data. Refresh to sample again. Connection and session checks repeat every 15 seconds while the page is visible. Frame occupancy covers the displayed inspection window. Buffer hit rate uses native hits divided by hits plus misses.
 - **SQL workspace** keeps the catalog beside the editor. Press Ctrl+Space to insert a catalog identifier. Adjust height with the slider or its arrow keys. Select a cell with Enter for details or copy it with Ctrl+C or Cmd+C. Drag a column edge to resize it. **Copy rows** and **CSV** operate only on returned rows. CSV represents NULL as an empty field. Import untrusted CSV as text to avoid spreadsheet formula interpretation and preserve long integers.
 - **Database explorer** searches table and column names. Select a table to generate a SELECT, preview rows or inspect an index. The SQL workspace has a separate Explorer toggle.
-- **Execution plans** keeps the last explained statement in this tab. Select a step, drag the background to pan, zoom, fit or open **Plan JSON**. Arrows follow the reported step order. Native elapsed time applies to the plan as a whole. Browser round trip includes the gateway and rendering. No individual operator timings are inferred.
-- **Storage engine** links frames and index nodes to physical pages. Tree edges connect returned nodes only. Use **Next** for the next metadata window or **Child** to request a branch. A truncated view cannot establish the size of the full tree. Heap diagrams use decoded directory and free-space boundaries. They omit payload contents.
+- **Execution plans** keeps the last explained statement in this tab. Select a step, drag the background to pan, zoom, fit or open **Plan JSON**. Arrows follow the reported step order. Native elapsed time applies to the plan as a whole. Browser round trip covers the gateway request and response decoding. Rendering follows the measurement. No individual operator timings are inferred.
+- **Storage engine** links frames and index nodes to physical pages. Tree edges connect returned nodes only. Use **Next** for the next metadata window or the **Child page** selector and **Open child** to request a branch. A truncated view cannot establish the size of the full tree. Heap diagrams use decoded directory and free-space boundaries. They omit payload contents.
 - **Transactions** separates current sessions, scheduler counts and bounded transaction history. Queue positions appear when reported. The scheduler supplies a combined waiting count.
 - **Recovery** separates runtime redo history from replay at startup. Monotonic times are local to a process. **Raft cluster** inspects a separate database. Leader-side lag compares the leader’s last log index with its recorded match index for a peer. It does not measure wall-clock delay.
 
 Use Ctrl+K or Cmd+K to search commands. Escape dismisses the dialog, drawer or properties panel. Settings control SQL font size and desktop panel widths. Only appearance and layout preferences persist locally. On small screens navigation opens as a drawer and wide tables scroll inside their panels. The editor highlights SQL without modifying or formatting the statement.
+
+## Working across statements
+
+**+ New** creates an independent statement with its own last results, last plan and latest message. Rename it or close it from the tab strip. **Focus editor** hides the explorer temporarily. Switch between **Results**, **Execution plan** and **Messages** below the editor. On an error, Messages opens while the previous successful results remain available. Check the earlier-execution warning after editing a statement. A newer execution in the same tab supersedes an outstanding request.
+
+**History** keeps the latest 30 completed, non-superseded requests in memory for this browser page. Each entry shows a preview, local time, outcome, browser round trip and row count when available. Select an entry to reopen the statement in a new query tab without executing it. Closing a query tab leaves its history entries intact. **Clear history** removes those entries while leaving open statements and results intact. Reloading clears both tabs and history. SQL text and results are never saved as layout preferences.
+
+Open Settings to switch between compact and comfortable rows. Only the returned preview is available for copying and export. The schema explorer shows declared types and constraints. The result grid does not infer SQL types from the text of a cell.
+
+![Integrated warehouse execution plan](screenshots/integrated.jpg)
+
+## Exploring physical storage
+
+Open **Database explorer → inventory** and select the primary index. The initial graph frames a readable group of siblings. The numbered strip lists returned pages in native order. Choose a page to center it and inspect its keys, occupancy and child identifiers. Next-leaf labels report native links separately from parent edges. **Fit** shows every node in this response, **Reset** restores readable framing and **Expand** provides a larger canvas. Tab to the diagram and use the arrow keys to pan or + and − to zoom. The height slider supports arrow keys on desktop.
+
+Breadcrumb child positions start at one. The native index path uses zero-based ordinals. **Focus subtree** requests metadata below a selected node. **Return to root** restores the original index. A response contains up to 32 entries from a traversal bounded at 256 nodes. A child marked outside the view can be requested directly. Missing connections outside this window do not imply absent children.
+
+![Expanded inventory tree](screenshots/tree.jpg)
+
+**Buffer frames** summarizes only the returned window. Search for an exact frame or page ID, then choose a state filter. A dirty frame can also be referenced or pinned. **Physical pages** shows heap intervals as [start, end) with byte counts and percentages of the full 4,096-byte page. The payload region is a boundary, not a measurement of live record bytes. Use **Inspect slots** for the decoded directory. Inspecting pages may change residency.
 
 ## Disposable inventory demo
 
